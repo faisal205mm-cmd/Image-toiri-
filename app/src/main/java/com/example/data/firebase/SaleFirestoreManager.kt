@@ -6,24 +6,77 @@ import com.example.R
 import com.example.data.db.MonthlyFinanceEntity
 import com.example.data.db.SaleRecordEntity
 import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.CollectionReference
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.FirebaseFirestoreSettings
 import com.google.firebase.firestore.PersistentCacheSettings
 import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.coroutines.resume
+
+enum class OperationType(val value: String) {
+    CREATE("create"),
+    UPDATE("update"),
+    DELETE("delete"),
+    LIST("list"),
+    GET("get"),
+    WRITE("write"),
+}
+
+fun handleFirestoreError(exception: Throwable, operationType: OperationType, path: String?): String {
+    val causes = generateSequence(exception) { it.cause }
+    val rootError = causes.firstOrNull { it is FirebaseFirestoreException }
+        ?: causes.firstOrNull { it !is CancellationException }
+        ?: exception
+
+    val auth = FirebaseAuth.getInstance()
+    val currentUser = auth.currentUser
+
+    val providerInfoList = currentUser?.providerData?.map { provider ->
+        JSONObject().apply {
+            put("providerId", provider.providerId)
+            put("email", provider.email)
+        }
+    } ?: emptyList()
+
+    val authInfoJson = JSONObject().apply {
+        put("userId", currentUser?.uid)
+        put("email", currentUser?.email)
+        put("emailVerified", currentUser?.isEmailVerified)
+        put("tenantId", currentUser?.tenantId)
+        put("providerInfo", JSONArray(providerInfoList))
+    }
+
+    val errorInfoJson = JSONObject().apply {
+        put("error", rootError.message ?: rootError.toString())
+        put("operationType", operationType.value)
+        put("path", path)
+        put("authInfo", authInfoJson)
+    }
+
+    val jsonString = errorInfoJson.toString()
+    Log.e("FirestoreError", "Firestore Error: $jsonString")
+    return jsonString
+}
 
 /**
  * Manages Firebase Firestore operations for storing and syncing sale records and monthly finances.
- * Uses named Firestore database instance and scopes operations to authenticated user ID.
+ * Uses named Firestore database instance from R.string.firestore_database_id and scopes operations
+ * to the authenticated user ID.
  */
 class SaleFirestoreManager(
     private val firestoreInstance: FirebaseFirestore? = null,
@@ -33,16 +86,23 @@ class SaleFirestoreManager(
         private const val TAG = "SaleFirestoreManager"
         const val COLLECTION_SALES = "sales_records"
         const val COLLECTION_MONTHLY_FINANCES = "monthly_finances"
+        private const val FALLBACK_DATABASE_ID = "ai-studio-android-threadcr-a13ac2bc-0e33-41f6-ab5d-77ed6d0ba916"
+        private val VALID_ID_CHARS = Regex("[^a-zA-Z0-9_\\-]")
 
         @Volatile
         private var INSTANCE: SaleFirestoreManager? = null
 
         fun getInstance(context: Context? = null): SaleFirestoreManager {
-            val dbId = context?.getString(R.string.firestore_database_id)
-                ?: "ai-studio-android-threadcr-a13ac2bc-0e33-41f6-ab5d-77ed6d0ba916"
+            val dbId = context?.applicationContext?.getString(R.string.firestore_database_id)
+                ?: FALLBACK_DATABASE_ID
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: SaleFirestoreManager(databaseId = dbId).also { INSTANCE = it }
             }
+        }
+
+        fun sanitizeDocId(raw: String, fallbackPrefix: String, fallbackTimestamp: Long): String {
+            val cleaned = raw.trim().replace(VALID_ID_CHARS, "_").trim('_').take(128)
+            return if (cleaned.isNotEmpty()) cleaned else "${fallbackPrefix}_$fallbackTimestamp"
         }
     }
 
@@ -51,11 +111,7 @@ class SaleFirestoreManager(
      */
     val firestore: FirebaseFirestore by lazy {
         firestoreInstance ?: try {
-            val targetDb = if (!databaseId.isNullOrBlank()) {
-                databaseId
-            } else {
-                "ai-studio-android-threadcr-a13ac2bc-0e33-41f6-ab5d-77ed6d0ba916"
-            }
+            val targetDb = if (!databaseId.isNullOrBlank()) databaseId else FALLBACK_DATABASE_ID
             FirebaseFirestore.getInstance(targetDb).apply {
                 try {
                     val cacheSettings = PersistentCacheSettings.newBuilder().build()
@@ -73,72 +129,88 @@ class SaleFirestoreManager(
         }
     }
 
-    /**
-     * Reference to the 'sales_records' collection in Firestore.
-     */
     val salesCollection: CollectionReference
         get() = firestore.collection(COLLECTION_SALES)
 
-    /**
-     * Reference to the 'monthly_finances' collection in Firestore.
-     */
     val financesCollection: CollectionReference
         get() = firestore.collection(COLLECTION_MONTHLY_FINANCES)
 
     /**
-     * Converts a SaleRecordEntity into a Firestore-compatible Map with userId.
+     * Converts a SaleRecordEntity into a Firestore-compatible Map matching firestore.rules schema.
      */
-    fun toFirestoreDocument(sale: SaleRecordEntity): Map<String, Any> {
-        val map = hashMapOf<String, Any>(
-            "id" to sale.id,
-            "invoiceNumber" to sale.invoiceNumber,
-            "customerName" to sale.customerName,
-            "customerPhone" to sale.customerPhone,
-            "itemsSummary" to sale.itemsSummary,
-            "itemsCount" to sale.itemsCount,
-            "subtotal" to sale.subtotal,
-            "discount" to sale.discount,
-            "totalAmount" to sale.totalAmount,
-            "paidAmount" to sale.paidAmount,
-            "dueAmount" to sale.dueAmount,
-            "paymentMethod" to sale.paymentMethod,
-            "note" to sale.note,
-            "timestamp" to sale.timestamp,
-            "createdAtFormatted" to java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date(sale.timestamp)),
-            "syncedAt" to System.currentTimeMillis()
+    fun toFirestoreDocument(sale: SaleRecordEntity, uid: String): Map<String, Any> {
+        val safeInvoice = sale.invoiceNumber.ifBlank { "SALE_${sale.timestamp}" }.take(100)
+        return hashMapOf<String, Any>(
+            "id" to sale.id.coerceAtLeast(0L),
+            "invoiceNumber" to safeInvoice,
+            "customerName" to sale.customerName.take(120),
+            "customerPhone" to sale.customerPhone.take(40),
+            "itemsSummary" to sale.itemsSummary.take(1000),
+            "itemsCount" to sale.itemsCount.coerceAtLeast(0),
+            "subtotal" to sale.subtotal.coerceAtLeast(0.0),
+            "discount" to sale.discount.coerceAtLeast(0.0),
+            "totalAmount" to sale.totalAmount.coerceAtLeast(0.0),
+            "paidAmount" to sale.paidAmount.coerceAtLeast(0.0),
+            "dueAmount" to sale.dueAmount.coerceAtLeast(0.0),
+            "paymentMethod" to sale.paymentMethod.take(40),
+            "note" to sale.note.take(500),
+            "timestamp" to sale.timestamp.coerceAtLeast(0L),
+            "createdAtFormatted" to java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault())
+                .format(java.util.Date(sale.timestamp))
+                .take(64),
+            "syncedAt" to System.currentTimeMillis(),
+            "updatedAt" to FieldValue.serverTimestamp(),
+            "userId" to uid
         )
-        val uid = Firebase.auth.currentUser?.uid
-        if (!uid.isNullOrBlank()) {
-            map["userId"] = uid
-        }
-        return map
     }
 
     /**
-     * Converts a MonthlyFinanceEntity into a Firestore Map with userId.
+     * Converts a MonthlyFinanceEntity into a Firestore Map matching firestore.rules schema.
      */
-    fun toFirestoreFinanceDocument(finance: MonthlyFinanceEntity): Map<String, Any> {
-        val map = hashMapOf<String, Any>(
-            "id" to finance.id,
-            "type" to finance.type,
-            "title" to finance.title,
-            "amount" to finance.amount,
-            "category" to finance.category,
-            "monthYear" to finance.monthYear,
-            "note" to finance.note,
-            "timestamp" to finance.timestamp,
-            "createdAtFormatted" to java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date(finance.timestamp)),
-            "syncedAt" to System.currentTimeMillis()
-        )
-        val uid = Firebase.auth.currentUser?.uid
-        if (!uid.isNullOrBlank()) {
-            map["userId"] = uid
+    fun toFirestoreFinanceDocument(finance: MonthlyFinanceEntity, uid: String): Map<String, Any> {
+        val validType = if (finance.type in setOf("SALE", "EXPENSE", "DEBT_PAY", "PRODUCT_BUY", "INCOME")) {
+            finance.type
+        } else {
+            "EXPENSE"
         }
-        return map
+        val safeTitle = finance.title.ifBlank { "Entry" }.take(200)
+        return hashMapOf<String, Any>(
+            "id" to finance.id.coerceAtLeast(0L),
+            "type" to validType,
+            "title" to safeTitle,
+            "amount" to finance.amount.coerceAtLeast(0.0),
+            "category" to finance.category.take(100),
+            "monthYear" to finance.monthYear.take(40),
+            "note" to finance.note.take(500),
+            "timestamp" to finance.timestamp.coerceAtLeast(0L),
+            "createdAtFormatted" to java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault())
+                .format(java.util.Date(finance.timestamp))
+                .take(64),
+            "syncedAt" to System.currentTimeMillis(),
+            "updatedAt" to FieldValue.serverTimestamp(),
+            "userId" to uid
+        )
+    }
+
+    fun saleDocId(sale: SaleRecordEntity): String =
+        sanitizeDocId(sale.invoiceNumber, "SALE", sale.timestamp)
+
+    /**
+     * Uses timestamp-based key so reinstalls or multiple devices never collide on auto-increment Room IDs.
+     */
+    fun financeDocId(id: Long, type: String, timestamp: Long): String {
+        val cleanType = sanitizeDocId(type, "ENTRY", timestamp)
+        val suffix = if (timestamp > 0L) timestamp else id
+        return sanitizeDocId("FIN_${cleanType}_$suffix", "FIN", timestamp)
+    }
+
+    private fun legacyFinanceDocId(id: Long, type: String): String {
+        val cleanType = sanitizeDocId(type, "ENTRY", id)
+        return sanitizeDocId("FIN_${cleanType}_$id", "FIN", id)
     }
 
     /**
-     * Stores a sale record in Firebase Firestore under document ID = invoiceNumber.
+     * Stores a sale record in Firebase Firestore under sanitized invoice doc ID.
      */
     fun saveSale(
         sale: SaleRecordEntity,
@@ -151,24 +223,24 @@ class SaleFirestoreManager(
             onComplete?.invoke(false, msg)
             return
         }
+        val docId = saleDocId(sale)
+        val path = "$COLLECTION_SALES/$docId"
         try {
-            val docData = toFirestoreDocument(sale)
-            val docId = if (sale.invoiceNumber.isNotBlank()) sale.invoiceNumber else "SALE_${sale.timestamp}"
-
+            val docData = toFirestoreDocument(sale, uid)
             salesCollection.document(docId)
                 .set(docData, SetOptions.merge())
                 .addOnSuccessListener {
-                    Log.d(TAG, "Sale record ${sale.invoiceNumber} successfully stored in Firestore")
+                    Log.d(TAG, "Sale record $docId successfully stored in Firestore")
                     onComplete?.invoke(true, null)
                 }
                 .addOnFailureListener { exception ->
+                    handleFirestoreError(exception, OperationType.WRITE, path)
                     val error = exception.localizedMessage ?: "Unknown Firestore error"
-                    Log.e(TAG, "Error saving sale ${sale.invoiceNumber} to Firestore: $error", exception)
                     onComplete?.invoke(false, error)
                 }
         } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
             val error = e.localizedMessage ?: "Exception saving to Firestore"
-            Log.e(TAG, error, e)
             onComplete?.invoke(false, error)
         }
     }
@@ -178,7 +250,7 @@ class SaleFirestoreManager(
             saveSale(sale) { success, errorMsg ->
                 if (continuation.isActive) {
                     if (success) {
-                        continuation.resume(Result.success(sale.invoiceNumber))
+                        continuation.resume(Result.success(saleDocId(sale)))
                     } else {
                         continuation.resume(Result.failure(Exception(errorMsg ?: "Firestore save failed")))
                     }
@@ -189,52 +261,46 @@ class SaleFirestoreManager(
 
     fun deleteSale(
         invoiceNumber: String,
+        fallbackTimestamp: Long = System.currentTimeMillis(),
         onComplete: ((success: Boolean) -> Unit)? = null
     ) {
+        val uid = Firebase.auth.currentUser?.uid
+        if (uid.isNullOrBlank()) {
+            onComplete?.invoke(false)
+            return
+        }
+        val docId = sanitizeDocId(invoiceNumber, "SALE", fallbackTimestamp)
+        val path = "$COLLECTION_SALES/$docId"
         try {
-            salesCollection.document(invoiceNumber)
+            salesCollection.document(docId)
                 .delete()
                 .addOnSuccessListener {
-                    Log.d(TAG, "Sale record $invoiceNumber deleted from Firestore")
+                    Log.d(TAG, "Sale record $docId deleted from Firestore")
                     onComplete?.invoke(true)
                 }
                 .addOnFailureListener { exception ->
-                    Log.e(TAG, "Failed to delete sale $invoiceNumber from Firestore: ${exception.message}", exception)
+                    handleFirestoreError(exception, OperationType.DELETE, path)
                     onComplete?.invoke(false)
                 }
         } catch (e: Exception) {
-            Log.e(TAG, "Exception deleting sale $invoiceNumber: ${e.message}", e)
+            handleFirestoreError(e, OperationType.DELETE, path)
             onComplete?.invoke(false)
         }
     }
 
-    fun observeFirestoreSales(): Flow<List<Map<String, Any>>> = callbackFlow {
-        val uid = Firebase.auth.currentUser?.uid
-        if (uid.isNullOrBlank()) {
-            trySend(emptyList())
-            close()
-            return@callbackFlow
-        }
-        val query = salesCollection.whereEqualTo("userId", uid)
-        val listenerRegistration = try {
-            query.addSnapshotListener { snapshot, error ->
-                if (error != null) {
-                    Log.w(TAG, "Firestore snapshot listener error: ${error.message}")
-                    return@addSnapshotListener
-                }
-                if (snapshot != null) {
-                    val salesList = snapshot.documents.mapNotNull { it.data }
-                    trySend(salesList)
-                }
+    /**
+     * Real-time Firestore sales observer using Query.snapshots() scoped strictly to userId.
+     */
+    fun observeSalesEntities(uid: String): Flow<List<SaleRecordEntity>> {
+        if (uid.isBlank()) return emptyFlow()
+        return salesCollection.whereEqualTo("userId", uid)
+            .snapshots()
+            .map { snapshot ->
+                snapshot.documents
+                    .mapNotNull { doc -> fromFirestoreSaleDocument(doc.data ?: emptyMap()) }
+                    .filter { !it.invoiceNumber.startsWith("PING_") }
+                    .sortedByDescending { it.timestamp }
             }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error attaching snapshot listener: ${e.message}", e)
-            null
-        }
-
-        awaitClose {
-            listenerRegistration?.remove()
-        }
     }
 
     fun saveMonthlyFinance(
@@ -248,9 +314,10 @@ class SaleFirestoreManager(
             onComplete?.invoke(false, msg)
             return
         }
+        val docId = financeDocId(finance.id, finance.type, finance.timestamp)
+        val path = "$COLLECTION_MONTHLY_FINANCES/$docId"
         try {
-            val docData = toFirestoreFinanceDocument(finance)
-            val docId = if (finance.id != 0L) "FIN_${finance.type}_${finance.id}" else "FIN_${finance.type}_${finance.timestamp}"
+            val docData = toFirestoreFinanceDocument(finance, uid)
             financesCollection.document(docId)
                 .set(docData, SetOptions.merge())
                 .addOnSuccessListener {
@@ -258,12 +325,12 @@ class SaleFirestoreManager(
                     onComplete?.invoke(true, null)
                 }
                 .addOnFailureListener { e ->
-                    Log.e(TAG, "Error saving monthly finance $docId to Firestore: ${e.message}", e)
-                    onComplete?.invoke(false, e.message)
+                    handleFirestoreError(e, OperationType.WRITE, path)
+                    onComplete?.invoke(false, e.localizedMessage)
                 }
         } catch (e: Exception) {
-            Log.e(TAG, "Exception saving monthly finance: ${e.message}", e)
-            onComplete?.invoke(false, e.message)
+            handleFirestoreError(e, OperationType.WRITE, path)
+            onComplete?.invoke(false, e.localizedMessage)
         }
     }
 
@@ -272,7 +339,7 @@ class SaleFirestoreManager(
             saveMonthlyFinance(finance) { success, errorMsg ->
                 if (continuation.isActive) {
                     if (success) {
-                        val docId = if (finance.id != 0L) "FIN_${finance.type}_${finance.id}" else "FIN_${finance.type}_${finance.timestamp}"
+                        val docId = financeDocId(finance.id, finance.type, finance.timestamp)
                         continuation.resume(Result.success(docId))
                     } else {
                         continuation.resume(Result.failure(Exception(errorMsg ?: "Failed to save monthly finance")))
@@ -282,48 +349,84 @@ class SaleFirestoreManager(
         }
     }
 
+    suspend fun deleteMonthlyFinanceAsync(
+        id: Long,
+        type: String,
+        timestamp: Long = 0L
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val uid = Firebase.auth.currentUser?.uid
+            ?: return@withContext Result.failure(IllegalStateException("User not signed in"))
+        val primaryDocId = financeDocId(id, type, timestamp)
+        val path = "$COLLECTION_MONTHLY_FINANCES/$primaryDocId"
+        try {
+            if (timestamp > 0L) {
+                financesCollection.document(primaryDocId).delete().await()
+            }
+            if (id > 0L) {
+                val legacyId = legacyFinanceDocId(id, type)
+                if (legacyId != primaryDocId) {
+                    try {
+                        financesCollection.document(legacyId).delete().await()
+                    } catch (_: Exception) {
+                        // Ignore if legacy doc did not exist or isn't owned
+                    }
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
     fun deleteMonthlyFinance(
         id: Long,
         type: String,
+        timestamp: Long = 0L,
         onComplete: ((Boolean) -> Unit)? = null
     ) {
+        val uid = Firebase.auth.currentUser?.uid
+        if (uid.isNullOrBlank()) {
+            onComplete?.invoke(false)
+            return
+        }
+        val docId = financeDocId(id, type, timestamp)
+        val path = "$COLLECTION_MONTHLY_FINANCES/$docId"
         try {
-            val docId = "FIN_${type}_$id"
             financesCollection.document(docId).delete()
-                .addOnSuccessListener { onComplete?.invoke(true) }
-                .addOnFailureListener { onComplete?.invoke(false) }
+                .addOnSuccessListener {
+                    if (id > 0L) {
+                        val legacyId = legacyFinanceDocId(id, type)
+                        if (legacyId != docId) {
+                            financesCollection.document(legacyId).delete()
+                        }
+                    }
+                    onComplete?.invoke(true)
+                }
+                .addOnFailureListener { e ->
+                    handleFirestoreError(e, OperationType.DELETE, path)
+                    onComplete?.invoke(false)
+                }
         } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
             onComplete?.invoke(false)
         }
     }
 
-    fun observeFirestoreFinances(): Flow<List<Map<String, Any>>> = callbackFlow {
-        val uid = Firebase.auth.currentUser?.uid
-        if (uid.isNullOrBlank()) {
-            trySend(emptyList())
-            close()
-            return@callbackFlow
-        }
-        val query = financesCollection.whereEqualTo("userId", uid)
-        val listenerRegistration = try {
-            query.addSnapshotListener { snapshot, error ->
-                if (error != null) {
-                    Log.w(TAG, "Firestore snapshot listener error: ${error.message}")
-                    return@addSnapshotListener
-                }
-                if (snapshot != null) {
-                    val financesList = snapshot.documents.mapNotNull { it.data }
-                    trySend(financesList)
-                }
+    /**
+     * Real-time Firestore monthly finances observer using Query.snapshots() scoped strictly to userId.
+     */
+    fun observeFinanceEntities(uid: String): Flow<List<MonthlyFinanceEntity>> {
+        if (uid.isBlank()) return emptyFlow()
+        return financesCollection.whereEqualTo("userId", uid)
+            .snapshots()
+            .map { snapshot ->
+                snapshot.documents
+                    .mapNotNull { doc -> fromFirestoreFinanceDocument(doc.data ?: emptyMap()) }
+                    .sortedByDescending { it.timestamp }
             }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error attaching snapshot listener: ${e.message}", e)
-            null
-        }
-
-        awaitClose {
-            listenerRegistration?.remove()
-        }
     }
 
     fun fromFirestoreSaleDocument(data: Map<String, Any?>): SaleRecordEntity? {
@@ -404,15 +507,16 @@ class SaleFirestoreManager(
                     .addOnSuccessListener { snapshot ->
                         val list = snapshot.documents.mapNotNull { doc ->
                             fromFirestoreSaleDocument(doc.data ?: emptyMap())
-                        }.sortedByDescending { it.timestamp }
+                        }.filter { !it.invoiceNumber.startsWith("PING_") }
+                            .sortedByDescending { it.timestamp }
                         if (continuation.isActive) continuation.resume(list)
                     }
                     .addOnFailureListener { exception ->
-                        Log.e(TAG, "Failed to fetch sales from Firestore: ${exception.message}")
+                        handleFirestoreError(exception, OperationType.LIST, COLLECTION_SALES)
                         if (continuation.isActive) continuation.resume(emptyList())
                     }
             } catch (e: Exception) {
-                Log.e(TAG, "Exception fetching sales: ${e.message}", e)
+                handleFirestoreError(e, OperationType.LIST, COLLECTION_SALES)
                 if (continuation.isActive) continuation.resume(emptyList())
             }
         }
@@ -434,11 +538,11 @@ class SaleFirestoreManager(
                         if (continuation.isActive) continuation.resume(list)
                     }
                     .addOnFailureListener { exception ->
-                        Log.e(TAG, "Failed to fetch finances from Firestore: ${exception.message}")
+                        handleFirestoreError(exception, OperationType.LIST, COLLECTION_MONTHLY_FINANCES)
                         if (continuation.isActive) continuation.resume(emptyList())
                     }
             } catch (e: Exception) {
-                Log.e(TAG, "Exception fetching finances: ${e.message}", e)
+                handleFirestoreError(e, OperationType.LIST, COLLECTION_MONTHLY_FINANCES)
                 if (continuation.isActive) continuation.resume(emptyList())
             }
         }
@@ -478,19 +582,17 @@ class SaleFirestoreManager(
      * Returns the current counts of sales and finance documents stored in Firestore.
      */
     suspend fun testConnection(): Result<Pair<Int, Int>> = withContext(Dispatchers.IO) {
-        try {
-            val user = Firebase.auth.currentUser
-            if (user == null) {
-                return@withContext Result.failure(IllegalStateException("কোনো Google অ্যাকাউন্ট সাইন ইন করা নেই। অনুগ্রহ করে প্রথমে সাইন ইন করুন।"))
-            }
-            val uid = user.uid
+        val user = Firebase.auth.currentUser
+        if (user == null) {
+            return@withContext Result.failure(IllegalStateException("কোনো Google অ্যাকাউন্ট সাইন ইন করা নেই। অনুগ্রহ করে প্রথমে সাইন ইন করুন।"))
+        }
+        val uid = user.uid
+        val pingDocId = sanitizeDocId("PING_${uid.take(8)}", "PING", System.currentTimeMillis())
 
-            // Perform a lightweight probe to verify read and rule access
+        try {
             val salesSnapshot = salesCollection.whereEqualTo("userId", uid).limit(50).get().await()
             val financesSnapshot = financesCollection.whereEqualTo("userId", uid).limit(50).get().await()
 
-            // Perform a lightweight write check with a temporary diagnostic ping
-            val pingDocId = "PING_${uid.take(8)}"
             val pingPayload = hashMapOf<String, Any>(
                 "invoiceNumber" to pingDocId,
                 "totalAmount" to 0.0,
@@ -499,9 +601,10 @@ class SaleFirestoreManager(
                 "userId" to uid,
                 "customerName" to "Connection Probe",
                 "itemsSummary" to "Diagnostic",
-                "timestamp" to System.currentTimeMillis()
+                "timestamp" to System.currentTimeMillis(),
+                "updatedAt" to FieldValue.serverTimestamp()
             )
-            salesCollection.document(pingDocId).set(pingPayload).await()
+            salesCollection.document(pingDocId).set(pingPayload, SetOptions.merge()).await()
             try {
                 salesCollection.document(pingDocId).delete().await()
             } catch (cleanupEx: Exception) {
@@ -510,8 +613,10 @@ class SaleFirestoreManager(
 
             Log.d(TAG, "Firestore live connection verified: ${salesSnapshot.size()} sales, ${financesSnapshot.size()} finances")
             Result.success(Pair(salesSnapshot.size(), financesSnapshot.size()))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Firestore connection test failed: ${e.message}", e)
+            handleFirestoreError(e, OperationType.WRITE, "$COLLECTION_SALES/$pingDocId")
             Result.failure(e)
         }
     }

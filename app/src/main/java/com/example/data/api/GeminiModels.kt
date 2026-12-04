@@ -29,19 +29,11 @@ data class GeminiInlineData(
 )
 
 @JsonClass(generateAdapter = true)
-data class ImageConfig(
-    @param:Json(name = "aspectRatio") val aspectRatio: String? = "1:1",
-    @param:Json(name = "imageSize") val imageSize: String? = "1K"
-)
-
-@JsonClass(generateAdapter = true)
 data class GenerationConfig(
     @param:Json(name = "temperature") val temperature: Float? = null,
     @param:Json(name = "topP") val topP: Float? = null,
     @param:Json(name = "topK") val topK: Int? = null,
-    @param:Json(name = "maxOutputTokens") val maxOutputTokens: Int? = null,
-    @param:Json(name = "responseModalities") val responseModalities: List<String>? = null,
-    @param:Json(name = "imageConfig") val imageConfig: ImageConfig? = null
+    @param:Json(name = "maxOutputTokens") val maxOutputTokens: Int? = null
 )
 
 @JsonClass(generateAdapter = true)

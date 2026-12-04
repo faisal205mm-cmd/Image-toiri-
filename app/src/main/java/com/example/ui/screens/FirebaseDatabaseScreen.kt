@@ -404,7 +404,10 @@ fun FirebaseDatabaseScreen(
                     FirestoreConfigRow(label = "Database Engine", value = "Cloud Firestore (Enterprise)")
                     FirestoreConfigRow(label = "Database ID", value = "ai-studio-android-threadcr-...-a13ac2bc")
                     FirestoreConfigRow(label = "Security Mode", value = if (currentUser != null) "User Isolated (Authenticated)" else "Protected (Rule Enforced)")
-                    FirestoreConfigRow(label = "Collection Name", value = SaleFirestoreManager.COLLECTION_SALES)
+                    FirestoreConfigRow(
+                        label = "Collections",
+                        value = "${SaleFirestoreManager.COLLECTION_MONTHLY_FINANCES}, ${SaleFirestoreManager.COLLECTION_SALES}"
+                    )
                     FirestoreConfigRow(label = "Offline Cache", value = "Enabled (Local Persistence)")
                     FirestoreConfigRow(label = "Sync Status", value = syncStatus ?: "Active")
 
@@ -701,8 +704,11 @@ fun FirestoreFinanceCard(
                         )
                     }
                     Spacer(modifier = Modifier.width(8.dp))
+                    val docId = remember(item.id, item.type, item.timestamp) {
+                        "FIN_${item.type}_${if (item.timestamp > 0L) item.timestamp else item.id}"
+                    }
                     Text(
-                        text = "ID: FIN_${item.type}_${item.id}",
+                        text = "ID: $docId",
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                         color = MaterialTheme.colorScheme.outline
                     )

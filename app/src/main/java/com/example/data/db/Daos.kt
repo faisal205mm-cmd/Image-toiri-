@@ -117,6 +117,9 @@ interface SaleDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSales(sales: List<SaleRecordEntity>): List<Long>
 
+    @Query("SELECT * FROM sales_records WHERE id = :id LIMIT 1")
+    suspend fun getSaleByIdDirect(id: Long): SaleRecordEntity?
+
     @Delete
     suspend fun deleteSale(sale: SaleRecordEntity)
 
@@ -150,6 +153,9 @@ interface MonthlyFinanceDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertFinances(finances: List<MonthlyFinanceEntity>): List<Long>
 
+    @Query("SELECT * FROM monthly_finances WHERE id = :id LIMIT 1")
+    suspend fun getFinanceByIdDirect(id: Long): MonthlyFinanceEntity?
+
     @Delete
     suspend fun deleteFinance(finance: MonthlyFinanceEntity)
 
@@ -158,20 +164,5 @@ interface MonthlyFinanceDao {
 
     @Query("DELETE FROM monthly_finances")
     suspend fun clearAllFinances()
-}
-
-@Dao
-interface TrendDao {
-    @Query("SELECT * FROM seasonal_trends ORDER BY timestamp DESC")
-    fun getAllTrends(): Flow<List<SeasonalTrendEntity>>
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertTrend(trend: SeasonalTrendEntity): Long
-
-    @Query("DELETE FROM seasonal_trends WHERE id = :id")
-    suspend fun deleteTrend(id: Long)
-
-    @Query("SELECT * FROM seasonal_trends WHERE id = :id LIMIT 1")
-    suspend fun getTrendById(id: Long): SeasonalTrendEntity?
 }
 

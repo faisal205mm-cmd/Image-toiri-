@@ -309,10 +309,16 @@ fun NewSaleScreen(
                         amount = amount,
                         category = category,
                         note = note,
-                        monthYear = selectedMonthYear
-                    ) {
-                        Toast.makeText(context, "ডাটাবেজে সফলভাবে সংরক্ষণ করা হয়েছে", Toast.LENGTH_SHORT).show()
-                    }
+                        monthYear = selectedMonthYear,
+                        onSyncResult = { syncedToCloud, msg ->
+                            val toastText = if (syncedToCloud) {
+                                "সফলভাবে সেভ ও ক্লাউড Firestore-এ সংরক্ষিত হয়েছে"
+                            } else {
+                                msg
+                            }
+                            Toast.makeText(context, toastText, Toast.LENGTH_LONG).show()
+                        }
+                    )
                     activeAddType = null
                 }
             )

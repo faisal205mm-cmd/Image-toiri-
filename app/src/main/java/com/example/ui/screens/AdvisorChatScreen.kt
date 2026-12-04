@@ -10,11 +10,15 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -25,12 +29,15 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -53,7 +60,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForwardIos
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
@@ -90,7 +96,6 @@ import androidx.core.content.ContextCompat
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -160,6 +165,7 @@ fun AdvisorChatScreen(
     val selectedPersona by viewModel.selectedPersona.collectAsStateWithLifecycle()
     val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
     val isChatLoading by viewModel.isChatLoading.collectAsStateWithLifecycle()
+    val streamingMessageText by viewModel.streamingMessageText.collectAsStateWithLifecycle()
     val chatInput by viewModel.chatInput.collectAsStateWithLifecycle()
     val allSessions by viewModel.allSessions.collectAsStateWithLifecycle()
     val attachedMedia by viewModel.attachedMedia.collectAsStateWithLifecycle()
@@ -175,7 +181,6 @@ fun AdvisorChatScreen(
     val listState = rememberLazyListState()
     var showClearDialog by remember { mutableStateOf(false) }
     var showMediaAttachMenu by remember { mutableStateOf(false) }
-    var showTrendsSheet by remember { mutableStateOf(false) }
     val clipboardManager = LocalClipboardManager.current
     val context = LocalContext.current
 
@@ -234,10 +239,24 @@ fun AdvisorChatScreen(
         }
     }
 
-    // Auto scroll to bottom when new messages arrive
+    // Smoothly auto-scroll to keep new messages and live streaming tokens anchored in view
     LaunchedEffect(chatMessages.size, isChatLoading) {
-        if (chatMessages.isNotEmpty()) {
-            listState.animateScrollToItem(chatMessages.size - 1)
+        val totalItems = chatMessages.size + if (isChatLoading) 1 else 0
+        if (totalItems > 0) {
+            listState.animateScrollToItem(totalItems - 1)
+        }
+    }
+
+    LaunchedEffect(streamingMessageText?.length) {
+        val len = streamingMessageText?.length ?: 0
+        if (isChatLoading && len > 0) {
+            val totalItems = chatMessages.size + 1
+            if (totalItems > 0) {
+                val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                if (lastVisible >= totalItems - 2) {
+                    listState.scrollToItem(totalItems - 1, 100_000)
+                }
+            }
         }
     }
 
@@ -418,7 +437,7 @@ fun AdvisorChatScreen(
                             .weight(1f)
                             .fillMaxWidth()
                     ) {
-            if (chatMessages.isEmpty()) {
+            if (chatMessages.isEmpty() && !isChatLoading) {
                 // Empty state greeting with topic suggestions & photo/video upload buttons
                 EmptyChatGreeting(
                     persona = selectedPersona,
@@ -439,7 +458,7 @@ fun AdvisorChatScreen(
             } else {
                 LazyColumn(
                     state = listState,
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 26.dp, bottom = 20.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
@@ -471,10 +490,18 @@ fun AdvisorChatScreen(
                     }
 
                     if (isChatLoading) {
-                        item {
-                            AdvisorTypingIndicator(
-                                persona = selectedPersona
-                            )
+                        item(key = "ai_left_loading_indicator") {
+                            val currentStream = streamingMessageText
+                            if (currentStream.isNullOrBlank()) {
+                                AdvisorTypingIndicator(
+                                    persona = selectedPersona
+                                )
+                            } else {
+                                StreamingAdvisorMessageBubble(
+                                    targetText = currentStream,
+                                    persona = selectedPersona
+                                )
+                            }
                         }
                     }
                 }
@@ -893,50 +920,6 @@ fun AdvisorChatScreen(
                         }
                     }
 
-                    // 5. Seasonal Fashion Trends Option
-                    Surface(
-                        onClick = {
-                            showMediaAttachMenu = false
-                            showTrendsSheet = true
-                        },
-                        shape = RoundedCornerShape(16.dp),
-                        color = Color(0xFFE8F5E9),
-                        border = BorderStroke(1.dp, Color(0xFF00C853).copy(alpha = 0.4f)),
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).testTag("sheet_fashion_trends")
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(14.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFF00C853)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.TrendingUp,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(14.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "🔥 মৌসুমি ফ্যাশন ট্রেন্ডস (Seasonal Trends)",
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = Color(0xFF007A3D)
-                                )
-                                Text(
-                                    text = "সিজনাল ফ্যাব্রিক, জিএসএম, কালার প্যালেট ও ইউনিট কস্ট",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Color(0xFF1B5E20)
-                                )
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -1081,30 +1064,31 @@ fun AdvisorChatScreen(
 
                     Spacer(modifier = Modifier.width(8.dp))
 
-                    // Right Green Circular Send Button (>)
+                    // Right Green Circular Send / Stop Button
                     Box(
                         modifier = Modifier
                             .size(50.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFF00C853))
-                            .clickable { viewModel.sendChatMessage() }
+                            .background(
+                                if (isChatLoading) Color(0xFFDC2626)
+                                else Color(0xFF00C853)
+                            )
+                            .clickable {
+                                if (isChatLoading) {
+                                    viewModel.stopChatGeneration()
+                                } else {
+                                    viewModel.sendChatMessage()
+                                }
+                            }
                             .testTag("send_chat_button"),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (isChatLoading) {
-                            CircularProgressIndicator(
-                                color = Color.White,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.Send,
-                                contentDescription = "Send Message",
-                                tint = Color.White,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
+                        Icon(
+                            imageVector = if (isChatLoading) Icons.Default.Stop else Icons.AutoMirrored.Filled.Send,
+                            contentDescription = if (isChatLoading) "Stop Response" else "Send Message",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
                     }
                 }
             }
@@ -1114,58 +1098,6 @@ fun AdvisorChatScreen(
     }
 }
 
-    // Modal Bottom Sheet displaying Seasonal Trends directly inside AI Chat tab
-    if (showTrendsSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showTrendsSheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false),
-            containerColor = Color.White,
-            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .fillMaxHeight(0.92f)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.TrendingUp,
-                            contentDescription = null,
-                            tint = Color(0xFF00C853),
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "মৌসুমি ফ্যাশন ট্রেন্ড অ্যানালাইজার",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = Color(0xFF1E293B)
-                        )
-                    }
-                    IconButton(
-                        onClick = { showTrendsSheet = false },
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Close",
-                            tint = Color(0xFF64748B)
-                        )
-                    }
-                }
-                SeasonalTrendsScreen(
-                    viewModel = viewModel,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-        }
-    }
 }
 
 
@@ -1753,7 +1685,238 @@ fun AdvisorMessageBubble(
 }
 
 /**
- * Parses and formats markdown-like text with bold tokens, headers, and bullet points
+ * Live Streaming AI Bubble with smooth 60fps character pacing and pulsing indicator
+ */
+@Composable
+fun StreamingAdvisorMessageBubble(
+    targetText: String,
+    persona: AdvisorPersona,
+    modifier: Modifier = Modifier
+) {
+    var displayedCount by remember { mutableStateOf(0) }
+
+    LaunchedEffect(targetText) {
+        if (targetText.length < displayedCount) {
+            displayedCount = targetText.length
+        }
+        while (displayedCount < targetText.length) {
+            val remaining = targetText.length - displayedCount
+            val step = when {
+                remaining > 140 -> (remaining / 6).coerceAtLeast(8)
+                remaining > 45 -> 4
+                remaining > 15 -> 3
+                else -> 2
+            }
+            displayedCount = (displayedCount + step).coerceAtMost(targetText.length)
+            delay(14L)
+        }
+    }
+
+    val visibleText = remember(targetText, displayedCount) {
+        targetText.take(displayedCount)
+    }
+
+    val infiniteTransition = rememberInfiniteTransition(label = "stream_pulse")
+    val cursorAlpha by infiniteTransition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(480, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "cursor_alpha"
+    )
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("ai_streaming_bubble"),
+        horizontalArrangement = Arrangement.Start,
+        verticalAlignment = Alignment.Top
+    ) {
+        // AI Avatar with live emerald ring
+        Box(
+            modifier = Modifier
+                .padding(top = 2.dp)
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            Color(0xFF00E676).copy(alpha = 0.28f),
+                            MaterialTheme.colorScheme.surfaceVariant
+                        )
+                    )
+                )
+                .border(1.4.dp, Color(0xFF00E676), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.AutoAwesome,
+                contentDescription = "AI Streaming",
+                tint = Color(0xFF00A859),
+                modifier = Modifier.size(16.dp)
+            )
+        }
+
+        Spacer(modifier = Modifier.width(10.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+            Surface(
+                shape = RoundedCornerShape(
+                    topStart = 4.dp,
+                    topEnd = 20.dp,
+                    bottomStart = 20.dp,
+                    bottomEnd = 20.dp
+                ),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.2.dp, Color(0xFF00E676).copy(alpha = 0.55f)),
+                shadowElevation = 2.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMediumLow
+                        )
+                    )
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "${persona.title} AI",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp
+                                ),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Surface(
+                                color = Color(0xFF00E676).copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFF00C853).copy(alpha = cursorAlpha))
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = "উত্তর লিখছে...",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        ),
+                                        color = Color(0xFF00873E)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    FormattedMarkdownContent(
+                        rawText = visibleText,
+                        textColor = MaterialTheme.colorScheme.onSurface
+                    )
+
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(width = 8.dp, height = 14.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Color(0xFF00C853).copy(alpha = cursorAlpha))
+                    )
+                }
+            }
+        }
+    }
+}
+
+private sealed class MarkdownBlock {
+    data class Heading(val level: Int, val text: String) : MarkdownBlock()
+    data class Bullet(val text: String) : MarkdownBlock()
+    data class Numbered(val number: String, val text: String) : MarkdownBlock()
+    data class CodeBlock(val language: String, val code: String) : MarkdownBlock()
+    data object Divider : MarkdownBlock()
+    data object Blank : MarkdownBlock()
+    data class Paragraph(val text: String) : MarkdownBlock()
+}
+
+private fun parseMarkdownBlocks(rawText: String): List<MarkdownBlock> {
+    val blocks = mutableListOf<MarkdownBlock>()
+    val lines = rawText.lines()
+    var inCodeBlock = false
+    var codeLang = ""
+    val codeBuilder = StringBuilder()
+
+    val numberedRegex = Regex("^([0-9০-৯]+[.)])\\s+(.*)$")
+
+    for (line in lines) {
+        val trimmed = line.trim()
+        if (trimmed.startsWith("```")) {
+            if (!inCodeBlock) {
+                inCodeBlock = true
+                codeLang = trimmed.removePrefix("```").trim()
+                codeBuilder.setLength(0)
+            } else {
+                blocks.add(MarkdownBlock.CodeBlock(codeLang, codeBuilder.toString().trimEnd()))
+                inCodeBlock = false
+                codeLang = ""
+                codeBuilder.setLength(0)
+            }
+            continue
+        }
+
+        if (inCodeBlock) {
+            if (codeBuilder.isNotEmpty()) codeBuilder.append('\n')
+            codeBuilder.append(line)
+            continue
+        }
+
+        when {
+            trimmed.isEmpty() -> blocks.add(MarkdownBlock.Blank)
+            trimmed == "---" || trimmed == "***" -> blocks.add(MarkdownBlock.Divider)
+            trimmed.startsWith("#### ") -> blocks.add(MarkdownBlock.Heading(4, trimmed.removePrefix("#### ")))
+            trimmed.startsWith("### ") -> blocks.add(MarkdownBlock.Heading(3, trimmed.removePrefix("### ")))
+            trimmed.startsWith("## ") -> blocks.add(MarkdownBlock.Heading(2, trimmed.removePrefix("## ")))
+            trimmed.startsWith("# ") -> blocks.add(MarkdownBlock.Heading(1, trimmed.removePrefix("# ")))
+            trimmed.startsWith("* ") || trimmed.startsWith("- ") || trimmed.startsWith("• ") -> {
+                val content = trimmed.removePrefix("* ").removePrefix("- ").removePrefix("• ")
+                blocks.add(MarkdownBlock.Bullet(content))
+            }
+            numberedRegex.matches(trimmed) -> {
+                val match = numberedRegex.find(trimmed)
+                if (match != null) {
+                    blocks.add(MarkdownBlock.Numbered(match.groupValues[1], match.groupValues[2]))
+                } else {
+                    blocks.add(MarkdownBlock.Paragraph(trimmed))
+                }
+            }
+            else -> blocks.add(MarkdownBlock.Paragraph(trimmed))
+        }
+    }
+
+    if (inCodeBlock && codeBuilder.isNotEmpty()) {
+        blocks.add(MarkdownBlock.CodeBlock(codeLang, codeBuilder.toString().trimEnd()))
+    }
+    return blocks
+}
+
+/**
+ * Parses and formats rich Markdown with headings, numbered lists, bullets, bold, inline code & fenced code blocks
  */
 @Composable
 fun FormattedMarkdownContent(
@@ -1761,62 +1924,150 @@ fun FormattedMarkdownContent(
     textColor: Color,
     modifier: Modifier = Modifier
 ) {
-    val lines = remember(rawText) { rawText.lines() }
+    val blocks = remember(rawText) { parseMarkdownBlocks(rawText) }
+    val clipboardManager = LocalClipboardManager.current
+    val context = LocalContext.current
 
     Column(modifier = modifier) {
-        lines.forEachIndexed { _, line ->
-            val trimmed = line.trim()
-            if (trimmed.isEmpty()) {
-                Spacer(modifier = Modifier.height(6.dp))
-            } else if (trimmed.startsWith("### ") || trimmed.startsWith("## ")) {
-                val headerText = trimmed.removePrefix("### ").removePrefix("## ")
-                Text(
-                    text = headerText,
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.2.sp
-                    ),
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(vertical = 4.dp)
-                )
-            } else if (trimmed.startsWith("* ") || trimmed.startsWith("- ") || trimmed.startsWith("• ")) {
-                val bulletContent = trimmed.removePrefix("* ").removePrefix("- ").removePrefix("• ")
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 2.dp),
-                    verticalAlignment = Alignment.Top
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .padding(top = 7.dp, end = 8.dp)
-                            .size(5.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary)
-                    )
-                    Text(
-                        text = buildAnnotatedStringWithBold(bulletContent, textColor),
-                        style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 21.sp)
+        blocks.forEach { block ->
+            when (block) {
+                is MarkdownBlock.Blank -> Spacer(modifier = Modifier.height(6.dp))
+                is MarkdownBlock.Divider -> {
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                        modifier = Modifier.padding(vertical = 8.dp)
                     )
                 }
-            } else {
-                Text(
-                    text = buildAnnotatedStringWithBold(trimmed, textColor),
-                    style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
-                    modifier = Modifier.padding(vertical = 1.dp)
-                )
+                is MarkdownBlock.Heading -> {
+                    Text(
+                        text = buildAnnotatedStringWithBold(block.text, MaterialTheme.colorScheme.primary),
+                        style = when (block.level) {
+                            1 -> MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                            2 -> MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            else -> MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, letterSpacing = 0.2.sp)
+                        },
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(top = 6.dp, bottom = 3.dp)
+                    )
+                }
+                is MarkdownBlock.Bullet -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .padding(top = 8.dp, end = 8.dp)
+                                .size(5.5.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary)
+                        )
+                        Text(
+                            text = buildAnnotatedStringWithBold(block.text, textColor),
+                            style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp)
+                        )
+                    }
+                }
+                is MarkdownBlock.Numbered -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Text(
+                            text = block.number,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                lineHeight = 22.sp
+                            ),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(end = 6.dp)
+                        )
+                        Text(
+                            text = buildAnnotatedStringWithBold(block.text, textColor),
+                            style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp)
+                        )
+                    }
+                }
+                is MarkdownBlock.CodeBlock -> {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0xFF0F172A),
+                        border = BorderStroke(1.dp, Color(0xFF1E293B)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp)
+                    ) {
+                        Column {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xFF1E293B))
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = block.language.ifBlank { "code" },
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.sp
+                                    ),
+                                    color = Color(0xFF94A3B8)
+                                )
+                                Text(
+                                    text = "Copy",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 10.sp
+                                    ),
+                                    color = Color(0xFF00E676),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .clickable {
+                                            clipboardManager.setText(AnnotatedString(block.code))
+                                            Toast.makeText(context, "Code copied", Toast.LENGTH_SHORT).show()
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                            Text(
+                                text = block.code,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    lineHeight = 18.sp,
+                                    fontSize = 12.sp
+                                ),
+                                color = Color(0xFFE2E8F0),
+                                modifier = Modifier
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(10.dp)
+                            )
+                        }
+                    }
+                }
+                is MarkdownBlock.Paragraph -> {
+                    Text(
+                        text = buildAnnotatedStringWithBold(block.text, textColor),
+                        style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
+                        modifier = Modifier.padding(vertical = 1.dp)
+                    )
+                }
             }
         }
     }
 }
 
 /**
- * Builds an AnnotatedString parsing inline **bold** text
+ * Builds an AnnotatedString parsing inline **bold** and `code` tokens
  */
 fun buildAnnotatedStringWithBold(text: String, defaultColor: Color): AnnotatedString {
     return buildAnnotatedString {
         var currentIndex = 0
-        val regex = Regex("\\*\\*(.*?)\\*\\*")
+        val regex = Regex("\\*\\*(.*?)\\*\\*|`([^`]+)`")
         val matches = regex.findAll(text)
 
         for (match in matches) {
@@ -1829,14 +2080,26 @@ fun buildAnnotatedStringWithBold(text: String, defaultColor: Color): AnnotatedSt
                 }
             }
 
-            val boldContent = match.groupValues[1]
-            withStyle(
-                SpanStyle(
-                    fontWeight = FontWeight.Bold,
-                    color = defaultColor
-                )
-            ) {
-                append(boldContent)
+            if (match.groupValues[1].isNotEmpty() || match.value.startsWith("**")) {
+                withStyle(
+                    SpanStyle(
+                        fontWeight = FontWeight.Bold,
+                        color = defaultColor
+                    )
+                ) {
+                    append(match.groupValues[1])
+                }
+            } else {
+                withStyle(
+                    SpanStyle(
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Medium,
+                        background = Color(0xFFE2E8F0).copy(alpha = 0.6f),
+                        color = Color(0xFF0F172A)
+                    )
+                ) {
+                    append(" ${match.groupValues[2]} ")
+                }
             }
 
             currentIndex = end
@@ -1851,117 +2114,194 @@ fun buildAnnotatedStringWithBold(text: String, defaultColor: Color): AnnotatedSt
 }
 
 /**
- * Modern Pulsing Dot Animation for AI Typing State
+ * Left-Aligned AI Loading Animation with Pulsing Avatar, Bouncing Dots, and Shimmer Skeleton Bars
  */
 @Composable
 fun AdvisorTypingIndicator(
     persona: AdvisorPersona
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "typing_dots")
+    val infiniteTransition = rememberInfiniteTransition(label = "ai_left_loading")
+
+    val avatarPulse by infiniteTransition.animateFloat(
+        initialValue = 0.92f,
+        targetValue = 1.08f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(750, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "avatar_pulse"
+    )
 
     val dot1Scale by infiniteTransition.animateFloat(
-        initialValue = 0.4f,
-        targetValue = 1.1f,
+        initialValue = 0.45f,
+        targetValue = 1.2f,
         animationSpec = infiniteRepeatable(
-            animation = tween(600, easing = FastOutSlowInEasing),
+            animation = tween(550, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "dot1"
     )
 
     val dot2Scale by infiniteTransition.animateFloat(
-        initialValue = 0.4f,
-        targetValue = 1.1f,
+        initialValue = 0.45f,
+        targetValue = 1.2f,
         animationSpec = infiniteRepeatable(
-            animation = tween(600, delayMillis = 180, easing = FastOutSlowInEasing),
+            animation = tween(550, delayMillis = 160, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "dot2"
     )
 
     val dot3Scale by infiniteTransition.animateFloat(
-        initialValue = 0.4f,
-        targetValue = 1.1f,
+        initialValue = 0.45f,
+        targetValue = 1.2f,
         animationSpec = infiniteRepeatable(
-            animation = tween(600, delayMillis = 360, easing = FastOutSlowInEasing),
+            animation = tween(550, delayMillis = 320, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "dot3"
     )
 
+    val shimmerOffset by infiniteTransition.animateFloat(
+        initialValue = -200f,
+        targetValue = 600f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "shimmer_offset"
+    )
+
+    val shimmerBrush = Brush.linearGradient(
+        colors = listOf(
+            Color(0xFF0E2B35),
+            Color(0xFF00E676).copy(alpha = 0.35f),
+            Color(0xFF0E2B35)
+        ),
+        start = Offset(shimmerOffset, 0f),
+        end = Offset(shimmerOffset + 220f, 0f)
+    )
+
     Row(
-        verticalAlignment = Alignment.CenterVertically,
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.Start,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp)
+            .padding(top = 12.dp, bottom = 6.dp)
+            .testTag("ai_left_loading_indicator")
     ) {
+        // Left Glowing AI Avatar
         Box(
             modifier = Modifier
+                .padding(top = 2.dp)
                 .size(34.dp)
+                .scale(avatarPulse)
                 .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primaryContainer)
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            Color(0xFF00E676).copy(alpha = 0.35f),
+                            Color(0xFF0A242D)
+                        )
+                    )
+                )
+                .border(1.5.dp, Color(0xFF00E676), CircleShape),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = Icons.Default.AutoAwesome,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
+                contentDescription = "AI Loading",
+                tint = Color(0xFF00E676),
                 modifier = Modifier.size(16.dp)
             )
         }
 
         Spacer(modifier = Modifier.width(10.dp))
 
+        // Left-aligned Loading Card right where the AI answer will appear
         Surface(
             shape = RoundedCornerShape(
                 topStart = 4.dp,
-                topEnd = 18.dp,
-                bottomStart = 18.dp,
-                bottomEnd = 18.dp
+                topEnd = 20.dp,
+                bottomStart = 20.dp,
+                bottomEnd = 20.dp
             ),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            shadowElevation = 1.dp
+            color = Color(0xFF071E26),
+            border = BorderStroke(1.dp, Color(0xFF00E676).copy(alpha = 0.45f)),
+            shadowElevation = 2.dp,
+            modifier = Modifier.fillMaxWidth(0.86f)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+            Column(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
             ) {
-                // 3 Pulsing Animated Dots
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .scale(dot1Scale)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .scale(dot2Scale)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .scale(dot3Scale)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary)
+                    // 3 Animated Emerald Dots
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .scale(dot1Scale)
+                                .clip(CircleShape)
+                                .background(Color(0xFF00E676))
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .scale(dot2Scale)
+                                .clip(CircleShape)
+                                .background(Color(0xFF00E676))
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .scale(dot3Scale)
+                                .clip(CircleShape)
+                                .background(Color(0xFF00E676))
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.width(10.dp))
+
+                    Text(
+                        text = "${persona.title} AI উত্তর লিখছে...",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        ),
+                        color = Color(0xFF00E676)
                     )
                 }
 
-                Spacer(modifier = Modifier.width(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
-                Text(
-                    text = "AI is thinking...",
-                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                // Animated Shimmer Skeleton Lines
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.95f)
+                        .height(9.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(shimmerBrush)
+                )
+                Spacer(modifier = Modifier.height(7.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.78f)
+                        .height(9.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(shimmerBrush)
+                )
+                Spacer(modifier = Modifier.height(7.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.52f)
+                        .height(9.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(shimmerBrush)
                 )
             }
         }

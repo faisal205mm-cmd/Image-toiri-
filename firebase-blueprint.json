@@ -5,7 +5,7 @@
       "description": "Apparel sales invoice record synchronized with Cloud Firestore.",
       "type": "object",
       "properties": {
-        "id": { "type": "number", "description": "Local ID of the sale record" },
+        "id": { "type": "number", "description": "Local Room ID of the sale record" },
         "invoiceNumber": { "type": "string", "description": "Unique invoice identifier" },
         "customerName": { "type": "string", "description": "Customer full or display name" },
         "customerPhone": { "type": "string", "description": "Customer contact telephone number" },
@@ -21,28 +21,34 @@
         "timestamp": { "type": "number", "description": "Epoch timestamp of sale creation" },
         "createdAtFormatted": { "type": "string", "description": "Human-readable creation date" },
         "syncedAt": { "type": "number", "description": "Epoch timestamp when synced to cloud" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" },
         "userId": { "type": "string", "description": "Firebase Auth UID of the record owner" }
       },
-      "required": ["invoiceNumber", "totalAmount"]
+      "required": ["invoiceNumber", "totalAmount", "userId"]
     },
     "MonthlyFinance": {
       "title": "MonthlyFinance",
       "description": "Monthly income and expense cash flow record.",
       "type": "object",
       "properties": {
-        "id": { "type": "number", "description": "Local transaction ID" },
-        "type": { "type": "string", "description": "Transaction type: INCOME or EXPENSE" },
+        "id": { "type": "number", "description": "Local Room transaction ID" },
+        "type": {
+          "type": "string",
+          "enum": ["SALE", "EXPENSE", "DEBT_PAY", "PRODUCT_BUY", "INCOME"],
+          "description": "Transaction type"
+        },
         "title": { "type": "string", "description": "Title or reason of the transaction" },
         "amount": { "type": "number", "description": "Transaction monetary amount" },
         "category": { "type": "string", "description": "Finance category (Material, Stitching, Rent, etc.)" },
-        "monthYear": { "type": "string", "description": "Target accounting period format yyyy-MM" },
+        "monthYear": { "type": "string", "description": "Target accounting period" },
         "note": { "type": "string", "description": "Optional notes" },
         "timestamp": { "type": "number", "description": "Epoch timestamp" },
         "createdAtFormatted": { "type": "string", "description": "Formatted date" },
         "syncedAt": { "type": "number", "description": "Epoch sync timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" },
         "userId": { "type": "string", "description": "Firebase Auth UID of the record owner" }
       },
-      "required": ["type", "title", "amount"]
+      "required": ["type", "title", "amount", "userId"]
     }
   },
   "firestore": {

@@ -2,8 +2,16 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    function isSignedIn() {
-      return request.auth != null;
+    // Global safety net: deny all reads and writes by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string &&
+             id.size() >= 1 &&
+             id.size() <= 128 &&
+             id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
     function incoming() {
@@ -14,51 +22,116 @@ service cloud.firestore {
       return resource.data;
     }
 
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
     function isValidSaleRecord(data) {
-      return data.invoiceNumber is string && data.invoiceNumber.size() > 0 &&
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.invoiceNumber is string && data.invoiceNumber.size() >= 1 && data.invoiceNumber.size() <= 100 &&
              data.totalAmount is number && data.totalAmount >= 0 &&
-             (!('paidAmount' in data) || data.paidAmount is number) &&
-             (!('dueAmount' in data) || data.dueAmount is number) &&
-             (!('userId' in data) || (data.userId is string && data.userId.size() > 0));
+             (!('id' in data) || (data.id is int && data.id >= 0)) &&
+             (!('customerName' in data) || (data.customerName is string && data.customerName.size() <= 120)) &&
+             (!('customerPhone' in data) || (data.customerPhone is string && data.customerPhone.size() <= 40)) &&
+             (!('itemsSummary' in data) || (data.itemsSummary is string && data.itemsSummary.size() <= 1000)) &&
+             (!('itemsCount' in data) || (data.itemsCount is int && data.itemsCount >= 0)) &&
+             (!('subtotal' in data) || (data.subtotal is number && data.subtotal >= 0)) &&
+             (!('discount' in data) || (data.discount is number && data.discount >= 0)) &&
+             (!('paidAmount' in data) || (data.paidAmount is number && data.paidAmount >= 0)) &&
+             (!('dueAmount' in data) || (data.dueAmount is number && data.dueAmount >= 0)) &&
+             (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() <= 40)) &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 500)) &&
+             (!('timestamp' in data) || (data.timestamp is int && data.timestamp >= 0)) &&
+             (!('createdAtFormatted' in data) || (data.createdAtFormatted is string && data.createdAtFormatted.size() <= 64)) &&
+             (!('syncedAt' in data) || (data.syncedAt is int && data.syncedAt >= 0)) &&
+             (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
     }
 
     function isValidMonthlyFinance(data) {
-      return data.type in ['SALE', 'EXPENSE', 'DEBT_PAY', 'PRODUCT_BUY', 'INCOME'] &&
-             data.title is string && data.title.size() > 0 &&
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.type in ['SALE', 'EXPENSE', 'DEBT_PAY', 'PRODUCT_BUY', 'INCOME'] &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
              data.amount is number && data.amount >= 0 &&
-             (!('userId' in data) || (data.userId is string && data.userId.size() > 0));
+             (!('id' in data) || (data.id is int && data.id >= 0)) &&
+             (!('category' in data) || (data.category is string && data.category.size() <= 100)) &&
+             (!('monthYear' in data) || (data.monthYear is string && data.monthYear.size() <= 40)) &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 500)) &&
+             (!('timestamp' in data) || (data.timestamp is int && data.timestamp >= 0)) &&
+             (!('createdAtFormatted' in data) || (data.createdAtFormatted is string && data.createdAtFormatted.size() <= 64)) &&
+             (!('syncedAt' in data) || (data.syncedAt is int && data.syncedAt >= 0)) &&
+             (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
     }
 
-    // Sales Records Collection
+    // Sales Records Collection (isolated strictly per authenticated owner)
     match /sales_records/{invoiceId} {
-      allow read: if isSignedIn() && (
-        !('userId' in existing()) || existing().userId == request.auth.uid
-      );
-      allow create: if isSignedIn() && isValidSaleRecord(incoming()) && (
-        !('userId' in incoming()) || incoming().userId == request.auth.uid
-      );
-      allow update: if isSignedIn() && isValidSaleRecord(incoming()) && (
-        !('userId' in existing()) || existing().userId == request.auth.uid
-      );
-      allow delete: if isSignedIn() && (
-        !('userId' in existing()) || existing().userId == request.auth.uid
-      );
+      allow get: if isSignedIn() &&
+                    isValidId(invoiceId) &&
+                    existing().userId == request.auth.uid;
+
+      allow list: if isSignedIn() &&
+                     existing().userId == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+                       isValidId(invoiceId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['invoiceNumber', 'totalAmount', 'userId']) &&
+                       incoming().keys().hasOnly([
+                         'id', 'invoiceNumber', 'customerName', 'customerPhone', 'itemsSummary',
+                         'itemsCount', 'subtotal', 'discount', 'totalAmount', 'paidAmount',
+                         'dueAmount', 'paymentMethod', 'note', 'timestamp', 'createdAtFormatted',
+                         'syncedAt', 'updatedAt', 'userId'
+                       ]) &&
+                       isValidSaleRecord(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(invoiceId) &&
+                       isValidSaleRecord(incoming()) &&
+                       existing().userId == request.auth.uid &&
+                       incoming().userId == existing().userId &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'id', 'invoiceNumber', 'customerName', 'customerPhone', 'itemsSummary',
+                         'itemsCount', 'subtotal', 'discount', 'totalAmount', 'paidAmount',
+                         'dueAmount', 'paymentMethod', 'note', 'timestamp', 'createdAtFormatted',
+                         'syncedAt', 'updatedAt'
+                       ]);
+
+      allow delete: if isSignedIn() &&
+                       isValidId(invoiceId) &&
+                       existing().userId == request.auth.uid;
     }
 
-    // Monthly Finances Collection
+    // Monthly Finances Collection (isolated strictly per authenticated owner)
     match /monthly_finances/{financeId} {
-      allow read: if isSignedIn() && (
-        !('userId' in existing()) || existing().userId == request.auth.uid
-      );
-      allow create: if isSignedIn() && isValidMonthlyFinance(incoming()) && (
-        !('userId' in incoming()) || incoming().userId == request.auth.uid
-      );
-      allow update: if isSignedIn() && isValidMonthlyFinance(incoming()) && (
-        !('userId' in existing()) || existing().userId == request.auth.uid
-      );
-      allow delete: if isSignedIn() && (
-        !('userId' in existing()) || existing().userId == request.auth.uid
-      );
+      allow get: if isSignedIn() &&
+                    isValidId(financeId) &&
+                    existing().userId == request.auth.uid;
+
+      allow list: if isSignedIn() &&
+                     existing().userId == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+                       isValidId(financeId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['type', 'title', 'amount', 'userId']) &&
+                       incoming().keys().hasOnly([
+                         'id', 'type', 'title', 'amount', 'category', 'monthYear', 'note',
+                         'timestamp', 'createdAtFormatted', 'syncedAt', 'updatedAt', 'userId'
+                       ]) &&
+                       isValidMonthlyFinance(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(financeId) &&
+                       isValidMonthlyFinance(incoming()) &&
+                       existing().userId == request.auth.uid &&
+                       incoming().userId == existing().userId &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'id', 'type', 'title', 'amount', 'category', 'monthYear', 'note',
+                         'timestamp', 'createdAtFormatted', 'syncedAt', 'updatedAt'
+                       ]);
+
+      allow delete: if isSignedIn() &&
+                       isValidId(financeId) &&
+                       existing().userId == request.auth.uid;
     }
   }
 }

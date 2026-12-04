@@ -12,17 +12,10 @@ import com.example.data.db.CollectionEntity
 import com.example.data.db.PricingSkuEntity
 import com.example.data.db.SaleRecordEntity
 import com.example.data.db.MonthlyFinanceEntity
-import com.example.data.db.SeasonalTrendEntity
-import com.example.data.model.SeasonalTrendRequest
-import com.example.data.model.SeasonalTrendAnalysisResult
-import com.example.data.model.TrendColor
-import com.example.data.model.SilhouetteRecommendation
-import com.example.data.model.FabricRecommendation
-import com.example.data.model.DesignDetail
-import com.example.data.model.EntrepreneurEconomics
-import com.example.data.model.GoToMarketStep
 import com.example.data.repository.AdvisorPersona
 import com.example.data.repository.AdvisorRepository
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -30,6 +23,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
@@ -83,6 +77,7 @@ class AdvisorViewModel(application: Application) : AndroidViewModel(application)
     // Firebase Firestore Sync Status (declared before init to prevent NPE during initial collect)
     private val _firestoreSyncStatus = MutableStateFlow<String?>("সংযুক্ত (Connected)")
     val firestoreSyncStatus: StateFlow<String?> = _firestoreSyncStatus.asStateFlow()
+    private var cloudListenersJob: Job? = null
 
     // Business Diagnostic state (declared before init to prevent NPE during loadInitialProfile)
     private val _isGeneratingDiagnostic = MutableStateFlow(false)
@@ -90,13 +85,6 @@ class AdvisorViewModel(application: Application) : AndroidViewModel(application)
     private val _diagnosticReport = MutableStateFlow<String?>(null)
     val diagnosticReport: StateFlow<String?> = _diagnosticReport.asStateFlow()
 
-    // Seasonal Fashion Trend State (declared before init)
-    private val _seasonalTrendResult = MutableStateFlow<SeasonalTrendAnalysisResult?>(null)
-    val seasonalTrendResult: StateFlow<SeasonalTrendAnalysisResult?> = _seasonalTrendResult.asStateFlow()
-    private val _isAnalyzingTrends = MutableStateFlow(false)
-    val isAnalyzingTrends: StateFlow<Boolean> = _isAnalyzingTrends.asStateFlow()
-    private val _trendAnalysisError = MutableStateFlow<String?>(null)
-    val trendAnalysisError: StateFlow<String?> = _trendAnalysisError.asStateFlow()
 
     // Voice Assistant (Speech-To-Text & Text-To-Speech)
     private val voiceAssistant = com.example.data.util.VoiceAssistantManager(application)
@@ -164,10 +152,13 @@ class AdvisorViewModel(application: Application) : AndroidViewModel(application)
             loadInitialProfile()
             seedSampleDataIfEmpty()
             delay(1200)
+            if (com.example.data.firebase.FirebaseAuthManager.currentUser.value == null) {
+                com.example.data.firebase.FirebaseAuthManager.attemptAutoSignIn(application.applicationContext)
+            }
             com.example.data.firebase.FirebaseAuthManager.currentUser.collect { user ->
+                cloudListenersJob?.cancel()
                 if (user != null) {
-                    testFirestoreConnectionAndSync()
-                    autoRestoreFromCloudIfEmpty()
+                    startRealtimeCloudSync(user.uid)
                 } else {
                     _firestoreSyncStatus.value = "Google অ্যাকাউন্ট সংযুক্ত নেই (লগইন করুন)"
                 }
@@ -175,23 +166,58 @@ class AdvisorViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun autoRestoreFromCloudIfEmpty() {
-        val user = com.example.data.firebase.FirebaseAuthManager.currentUser.value ?: return
-        viewModelScope.launch {
+    private fun startRealtimeCloudSync(uid: String) {
+        cloudListenersJob?.cancel()
+        cloudListenersJob = viewModelScope.launch(Dispatchers.IO) {
             try {
-                val localSales = repository.getAllSalesDirect()
-                val localFinances = repository.getAllFinancesDirect()
-                if (localSales.isEmpty() && localFinances.isEmpty()) {
-                    _firestoreSyncStatus.value = "ক্লাউড থেকে ডাটা সিঙ্ক হচ্ছে..."
-                    val (restoredSales, restoredFinances) = repository.restoreAllFromFirestore()
-                    if (restoredSales > 0 || restoredFinances > 0) {
-                        _firestoreSyncStatus.value = "ক্লাউড থেকে $restoredSales টি বিক্রি ও $restoredFinances টি হিসাব পুনরুদ্ধার হয়েছে"
-                    } else {
-                        _firestoreSyncStatus.value = "সংযুক্ত (Connected)"
-                    }
+                _firestoreSyncStatus.value = "ক্লাউড ডাটাবেজ সিঙ্ক হচ্ছে..."
+                val (pushedSales, pushedFinances) = repository.syncAllToFirestore()
+                val (restoredSales, restoredFinances) = repository.restoreAllFromFirestore()
+                _firestoreSyncStatus.value = when {
+                    restoredSales > 0 || restoredFinances > 0 ->
+                        "ক্লাউড সিঙ্ক সক্রিয় ($restoredSales টি বিক্রি, $restoredFinances টি হিসাব সিঙ্কড)"
+                    pushedSales > 0 || pushedFinances > 0 ->
+                        "ক্লাউড সিঙ্ক সক্রিয় ($pushedSales টি বিক্রি, $pushedFinances টি হিসাব সংরক্ষিত)"
+                    else -> "ক্লাউড সিঙ্ক সক্রিয় (রিয়েল-টাইম সুরক্ষিত)"
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                Log.w("AdvisorViewModel", "Auto cloud sync notice: ${e.message}")
+                Log.w("AdvisorViewModel", "Initial cloud sync notice: ${e.message}")
+            }
+
+            launch {
+                repository.observeCloudSales(uid)
+                    .catch { error ->
+                        val causes = generateSequence(error) { it.cause }
+                        val firestoreError = causes.firstOrNull { it is FirebaseFirestoreException }
+                        if (error is CancellationException && firestoreError == null) {
+                            throw error
+                        }
+                        val actual = firestoreError ?: error
+                        Log.e("AdvisorViewModel", "Cloud sales listener error: ${actual.message}", actual)
+                        _firestoreSyncStatus.value = "ক্লাউড সিঙ্ক সতর্কতা: ${actual.localizedMessage ?: "সংযোগ সমস্যা"}"
+                    }
+                    .collect { remoteSales ->
+                        repository.mergeRemoteSales(remoteSales)
+                    }
+            }
+
+            launch {
+                repository.observeCloudFinances(uid)
+                    .catch { error ->
+                        val causes = generateSequence(error) { it.cause }
+                        val firestoreError = causes.firstOrNull { it is FirebaseFirestoreException }
+                        if (error is CancellationException && firestoreError == null) {
+                            throw error
+                        }
+                        val actual = firestoreError ?: error
+                        Log.e("AdvisorViewModel", "Cloud finances listener error: ${actual.message}", actual)
+                        _firestoreSyncStatus.value = "ক্লাউড সিঙ্ক সতর্কতা: ${actual.localizedMessage ?: "সংযোগ সমস্যা"}"
+                    }
+                    .collect { remoteFinances ->
+                        repository.mergeRemoteFinances(remoteFinances)
+                    }
             }
         }
     }
@@ -242,118 +268,6 @@ class AdvisorViewModel(application: Application) : AndroidViewModel(application)
         _currentTab.value = tab
     }
 
-    // --- Seasonal Fashion Trend Analyzer ---
-    val savedTrends: StateFlow<List<SeasonalTrendEntity>> = repository.getAllTrends()
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList()
-        )
-
-    fun analyzeSeasonalTrends(
-        request: SeasonalTrendRequest,
-        onComplete: ((SeasonalTrendAnalysisResult) -> Unit)? = null
-    ) {
-        viewModelScope.launch {
-            _isAnalyzingTrends.value = true
-            _trendAnalysisError.value = null
-            try {
-                val result = repository.analyzeSeasonalFashionTrends(request)
-                result.onSuccess { analysis ->
-                    _seasonalTrendResult.value = analysis
-                    onComplete?.invoke(analysis)
-                }.onFailure { ex ->
-                    _trendAnalysisError.value = ex.localizedMessage ?: "ট্রেন্ড বিশ্লেষণ সম্পন্ন করা যায়নি।"
-                }
-            } catch (e: Exception) {
-                _trendAnalysisError.value = e.localizedMessage ?: "অপ্রত্যাশিত ত্রুটি ঘটেছে।"
-            } finally {
-                _isAnalyzingTrends.value = false
-            }
-        }
-    }
-
-    fun saveCurrentTrend(onComplete: ((Long) -> Unit)? = null) {
-        val current = _seasonalTrendResult.value ?: return
-        viewModelScope.launch {
-            val entity = SeasonalTrendEntity(
-                season = current.season,
-                category = current.category,
-                targetMarket = current.targetMarket,
-                priceTier = current.economics.recommendedMSRP,
-                headlineSummary = current.headlineSummary,
-                keyFabrics = current.fabrics.joinToString(", ") { "${it.fabricName} (${it.gsmWeight})" },
-                keyColors = current.colorPalette.joinToString(", ") { "${it.name} (${it.hexCode})" },
-                topSilhouettes = current.silhouettes.joinToString(", ") { it.title },
-                fullReportMarkdown = current.fullReportMarkdown,
-                timestamp = System.currentTimeMillis()
-            )
-            val id = repository.saveTrend(entity)
-            onComplete?.invoke(id)
-        }
-    }
-
-    fun deleteSavedTrend(id: Long) {
-        viewModelScope.launch {
-            repository.deleteTrend(id)
-        }
-    }
-
-    fun loadSavedTrendIntoView(trend: SeasonalTrendEntity) {
-        val colors = trend.keyColors.split(", ").mapNotNull {
-            val hexMatch = Regex("#([0-9a-fA-F]{6})").find(it)?.value ?: "#7D9D8B"
-            val name = it.substringBefore(" (").ifBlank { "Trend Color" }
-            TrendColor(name, hexMatch, "সংরক্ষিত ট্রেন্ড কালার", true)
-        }
-        val fabrics = trend.keyFabrics.split(", ").map {
-            FabricRecommendation(
-                fabricName = it,
-                gsmWeight = "Standard Specs",
-                yarnCount = "Standard",
-                composition = "100% Quality Fabric",
-                drapeFeel = "Recommended Drape",
-                shrinkageExpectation = "Pre-shrunk",
-                sourcingHub = "Local & Global Markets",
-                proTip = "Use premium stitching and finishing."
-            )
-        }
-        val silhouettes = trend.topSilhouettes.split(", ").map {
-            SilhouetteRecommendation(it, "সংরক্ষিত ট্রেন্ড সিলুয়েট", "জনপ্রিয় বাণিজ্যিক কাট")
-        }
-        val economics = EntrepreneurEconomics(
-            estimatedCogs = "সংরক্ষিত রিপোর্ট দেখুন",
-            recommendedMSRP = trend.priceTier,
-            grossMargin = "৬৫%+",
-            breakEvenUnits = "৫০-৬০ পিস",
-            roiInsight = "উদ্যোক্তা লাভজনকতা নিশ্চিত"
-        )
-        val loaded = SeasonalTrendAnalysisResult(
-            headlineSummary = trend.headlineSummary,
-            season = trend.season,
-            category = trend.category,
-            targetMarket = trend.targetMarket,
-            colorPalette = if (colors.isNotEmpty()) colors else listOf(TrendColor("Sage", "#7D9D8B", "Classic", true)),
-            silhouettes = silhouettes,
-            fabrics = fabrics,
-            designDetails = emptyList(),
-            economics = economics,
-            goToMarket = emptyList(),
-            fullReportMarkdown = trend.fullReportMarkdown,
-            timestamp = trend.timestamp
-        )
-        _seasonalTrendResult.value = loaded
-    }
-
-    fun sendTrendToChat(trend: SeasonalTrendAnalysisResult) {
-        val prompt = "আমি ${trend.season}-এর জন্য '${trend.category}' কালেকশন তৈরি করতে চাই।\n" +
-                "টার্গেট মার্কেট: ${trend.targetMarket}\n" +
-                "প্রধান কালার: ${trend.colorPalette.joinToString { it.name }}\n" +
-                "প্রস্তাবিত ফ্যাব্রিক: ${trend.fabrics.firstOrNull()?.fabricName ?: "Combed Cotton"} (${trend.fabrics.firstOrNull()?.gsmWeight ?: "240 GSM"})\n" +
-                "এই কালেকশনের সোশ্যাল মিডিয়া প্রমোশন, ফেসবুক/ইনস্টাগ্রাম ক্যাপশন এবং প্রথম ড্রপের বিজ্ঞাপনী স্লোগান তৈরি করে দিন।"
-        selectMainTab(MainAppTab.AI_CHAT)
-        sendChatMessage(prompt)
-    }
-
     // --- Sales Records ---
     val allSales: StateFlow<List<SaleRecordEntity>> = repository.getAllSales()
         .stateIn(
@@ -362,9 +276,27 @@ class AdvisorViewModel(application: Application) : AndroidViewModel(application)
             initialValue = emptyList()
         )
 
-    fun saveNewSale(sale: SaleRecordEntity, onComplete: ((Long) -> Unit)? = null) {
+    fun saveNewSale(
+        sale: SaleRecordEntity,
+        onSyncResult: ((Boolean, String) -> Unit)? = null,
+        onComplete: ((Long) -> Unit)? = null
+    ) {
         viewModelScope.launch {
-            val id = repository.saveSale(sale)
+            val (id, cloudResult) = repository.saveSaleWithCloudSync(sale)
+            val isSignedIn = com.example.data.firebase.FirebaseAuthManager.currentUser.value != null
+            cloudResult.onSuccess {
+                val msg = "ক্লাউড Firestore-এ সংরক্ষিত হয়েছে (#${sale.invoiceNumber})"
+                _firestoreSyncStatus.value = msg
+                onSyncResult?.invoke(true, msg)
+            }.onFailure { err ->
+                val msg = if (!isSignedIn) {
+                    "লোকাল ডাটাবেজে সেভ হয়েছে। ক্লাউডে সংরক্ষণ করতে Google দিয়ে সাইন-ইন করুন"
+                } else {
+                    "লোকালে সেভ হয়েছে (ক্লাউড সিঙ্ক অপেক্ষমান: ${err.localizedMessage ?: "অফলাইন"})"
+                }
+                _firestoreSyncStatus.value = msg
+                onSyncResult?.invoke(false, msg)
+            }
             onComplete?.invoke(id)
         }
     }
@@ -413,9 +345,12 @@ class AdvisorViewModel(application: Application) : AndroidViewModel(application)
             testRes.onSuccess {
                 try {
                     val (salesCount, financesCount) = repository.syncAllToFirestore()
-                    val msg = "ডাটাবেজ সংযুক্ত ও সিঙ্ক সম্পন্ন ($salesCount টি বিক্রি, $financesCount টি আর্থিক হিসাব)"
+                    val (restoredSales, restoredFinances) = repository.restoreAllFromFirestore()
+                    val msg = "ডাটাবেজ সংযুক্ত ও সিঙ্ক সম্পন্ন ($salesCount/$restoredSales টি বিক্রি, $financesCount/$restoredFinances টি হিসাব)"
                     _firestoreSyncStatus.value = msg
                     onResult?.invoke(true, msg)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     val errorMsg = "সিঙ্ক ত্রুটি: ${e.localizedMessage ?: "ত্রুটি"}"
                     _firestoreSyncStatus.value = errorMsg
@@ -430,6 +365,12 @@ class AdvisorViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun syncAllSalesToFirestore(onResult: ((Int, String) -> Unit)? = null) {
+        if (com.example.data.firebase.FirebaseAuthManager.currentUser.value == null) {
+            val msg = "ক্লাউডে সিঙ্ক করতে প্রথমে Google দিয়ে সাইন-ইন করুন"
+            _firestoreSyncStatus.value = msg
+            onResult?.invoke(0, msg)
+            return
+        }
         viewModelScope.launch {
             _firestoreSyncStatus.value = "ক্লাউডে সিঙ্ক হচ্ছে..."
             try {
@@ -447,6 +388,12 @@ class AdvisorViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun restoreAllFromFirestore(onResult: ((Int, String) -> Unit)? = null) {
+        if (com.example.data.firebase.FirebaseAuthManager.currentUser.value == null) {
+            val msg = "ক্লাউড থেকে রিস্টোর করতে প্রথমে Google দিয়ে সাইন-ইন করুন"
+            _firestoreSyncStatus.value = msg
+            onResult?.invoke(0, msg)
+            return
+        }
         viewModelScope.launch {
             _firestoreSyncStatus.value = "ক্লাউড থেকে রিস্টোর হচ্ছে..."
             try {
@@ -572,6 +519,7 @@ class AdvisorViewModel(application: Application) : AndroidViewModel(application)
         category: String = "",
         note: String = "",
         monthYear: String? = null,
+        onSyncResult: ((Boolean, String) -> Unit)? = null,
         onComplete: ((Long) -> Unit)? = null
     ) {
         val effectiveMonthYear = monthYear?.ifBlank { null } ?: _selectedMonthYear.value.let {
@@ -594,7 +542,21 @@ class AdvisorViewModel(application: Application) : AndroidViewModel(application)
                 monthYear = effectiveMonthYear,
                 note = note
             )
-            val id = repository.saveFinance(entity)
+            val (id, cloudResult) = repository.saveFinanceWithCloudSync(entity)
+            val isSignedIn = com.example.data.firebase.FirebaseAuthManager.currentUser.value != null
+            cloudResult.onSuccess {
+                val msg = "ক্লাউড Firestore-এ সংরক্ষিত: ${entity.title}"
+                _firestoreSyncStatus.value = msg
+                onSyncResult?.invoke(true, msg)
+            }.onFailure { err ->
+                val msg = if (!isSignedIn) {
+                    "লোকাল ডাটাবেজে সেভ হয়েছে। ক্লাউডে সংরক্ষণ করতে Google দিয়ে সাইন-ইন করুন"
+                } else {
+                    "লোকালে সেভ হয়েছে (ক্লাউড সিঙ্ক অপেক্ষমান: ${err.localizedMessage ?: "অফলাইন"})"
+                }
+                _firestoreSyncStatus.value = msg
+                onSyncResult?.invoke(false, msg)
+            }
             onComplete?.invoke(id)
         }
     }
@@ -686,6 +648,11 @@ class AdvisorViewModel(application: Application) : AndroidViewModel(application)
     private val _isChatLoading = MutableStateFlow(false)
     val isChatLoading: StateFlow<Boolean> = _isChatLoading.asStateFlow()
 
+    private val _streamingMessageText = MutableStateFlow<String?>(null)
+    val streamingMessageText: StateFlow<String?> = _streamingMessageText.asStateFlow()
+
+    private var chatGenerationJob: Job? = null
+
     private val _chatInput = MutableStateFlow("")
     val chatInput: StateFlow<String> = _chatInput.asStateFlow()
 
@@ -713,9 +680,17 @@ class AdvisorViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun startNewSession(persona: AdvisorPersona = _selectedPersona.value) {
+        stopChatGeneration()
         _selectedPersona.value = persona
         _currentSessionId.value = null
         _chatInput.value = ""
+    }
+
+    fun stopChatGeneration() {
+        chatGenerationJob?.cancel()
+        chatGenerationJob = null
+        _streamingMessageText.value = null
+        _isChatLoading.value = false
     }
 
     fun selectSession(sessionId: Long) {
@@ -815,8 +790,10 @@ class AdvisorViewModel(application: Application) : AndroidViewModel(application)
         }
         _attachedMedia.value = null
 
-        viewModelScope.launch {
+        chatGenerationJob?.cancel()
+        chatGenerationJob = viewModelScope.launch {
             _isChatLoading.value = true
+            _streamingMessageText.value = null
             try {
                 val currentHistory = chatMessages.value
                 val (createdOrActiveId, modelResponseText) = repository.sendChatMessage(
@@ -827,20 +804,34 @@ class AdvisorViewModel(application: Application) : AndroidViewModel(application)
                     attachedFilePath = media?.localFilePath,
                     attachedMimeType = media?.mimeType,
                     attachedFileName = media?.fileName,
-                    attachedIsVideo = media?.isVideo ?: false
+                    attachedIsVideo = media?.isVideo ?: false,
+                    onSessionReady = { activeId ->
+                        if (_currentSessionId.value == null) {
+                            _currentSessionId.value = activeId
+                        }
+                    },
+                    onPartialResponse = { partial ->
+                        _streamingMessageText.value = partial
+                    }
                 )
                 if (_currentSessionId.value == null) {
                     _currentSessionId.value = createdOrActiveId
                 }
 
+                // Allow Room Flow a brief moment to emit the saved final message before clearing stream overlay
+                delay(40)
+
                 // If user asked with voice or auto voice reply is turned on, speak the answer
                 if ((isVoiceQuery || _autoVoiceReply.value) && modelResponseText.isNotBlank()) {
-                    kotlinx.coroutines.delay(250)
+                    delay(200)
                     voiceAssistant.speak(modelResponseText, System.currentTimeMillis())
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e("AdvisorViewModel", "Failed to send chat message: ${e.message}", e)
             } finally {
+                _streamingMessageText.value = null
                 _isChatLoading.value = false
             }
         }
@@ -1161,6 +1152,8 @@ class AdvisorViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onCleared() {
         super.onCleared()
+        chatGenerationJob?.cancel()
+        cloudListenersJob?.cancel()
         voiceAssistant.shutdown()
     }
 }

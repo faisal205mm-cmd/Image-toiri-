@@ -2,7 +2,9 @@ package com.example.data.api
 
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.HttpException
 import retrofit2.Retrofit
@@ -37,14 +39,23 @@ data class GeminiErrorInfo(
     val rawMessage: String? = null
 )
 
+class GeminiStreamException(
+    val httpCode: Int,
+    val errorBody: String
+) : IOException("HTTP $httpCode")
+
 object GeminiErrorParser {
     fun parse(throwable: Throwable): GeminiErrorInfo {
-        if (throwable is HttpException) {
-            val code = throwable.code()
-            val rawErrorBody = try {
-                throwable.response()?.errorBody()?.string() ?: ""
-            } catch (_: Exception) {
-                ""
+        if (throwable is HttpException || throwable is GeminiStreamException) {
+            val code = if (throwable is HttpException) throwable.code() else (throwable as GeminiStreamException).httpCode
+            val rawErrorBody = if (throwable is HttpException) {
+                try {
+                    throwable.response()?.errorBody()?.string() ?: ""
+                } catch (_: Exception) {
+                    ""
+                }
+            } else {
+                (throwable as GeminiStreamException).errorBody
             }
 
             var serverMessage: String? = null
@@ -157,17 +168,16 @@ interface GeminiApiService {
 object GeminiClient {
     private const val BASE_URL = "https://generativelanguage.googleapis.com/"
 
-    const val MODEL_FLASH = "gemini-3.8-flash"
-    const val MODEL_PRO = "gemini-4-argon"
-    const val MODEL_FLASH_LITE = "gemini-3.5-flash-lite"
-    const val MODEL_IMAGE_PRIMARY = "gemini-nano-banana-2.1"
-    const val MODEL_IMAGE_LATEST = "gemini-3-pro-image"
-    const val MODEL_IMAGE_PRO = "gemini-3-pro-image"
-    const val MODEL_IMAGE_FALLBACK = "gemini-3.1-flash-lite-image"
-    const val MODEL_IMAGE = "gemini-nano-banana-2.1"
+    const val MODEL_FLASH = "gemini-2.5-flash"
+    const val MODEL_PRO = "gemini-2.5-pro"
+    const val MODEL_FLASH_LITE = "gemini-2.5-flash-lite"
 
     private val loggingInterceptor = HttpLoggingInterceptor().apply {
         level = HttpLoggingInterceptor.Level.BASIC
+    }
+
+    private val streamLoggingInterceptor = HttpLoggingInterceptor().apply {
+        level = HttpLoggingInterceptor.Level.HEADERS
     }
 
     private val connectionPool = okhttp3.ConnectionPool(8, 5, TimeUnit.MINUTES)
@@ -181,9 +191,21 @@ object GeminiClient {
         .addInterceptor(loggingInterceptor)
         .build()
 
+    private val streamingHttpClient = OkHttpClient.Builder()
+        .connectionPool(connectionPool)
+        .retryOnConnectionFailure(true)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .addInterceptor(streamLoggingInterceptor)
+        .build()
+
     private val moshi = Moshi.Builder()
         .add(KotlinJsonAdapterFactory())
         .build()
+
+    private val requestAdapter = moshi.adapter(GeminiRequest::class.java)
+    private val responseAdapter = moshi.adapter(GeminiResponse::class.java)
 
     val apiService: GeminiApiService by lazy {
         Retrofit.Builder()
@@ -193,5 +215,91 @@ object GeminiClient {
             .build()
             .create(GeminiApiService::class.java)
     }
+
+    /**
+     * Streams tokens from Gemini API in real time using SSE (`alt=sse`).
+     * Calls [onChunk] incrementally for each non-empty text chunk and returns the full accumulated text.
+     */
+    fun streamGenerateContent(
+        model: String,
+        apiKey: String,
+        request: GeminiRequest,
+        isActiveCheck: () -> Boolean = { true },
+        onChunk: (String) -> Unit
+    ): String {
+        val jsonBody = requestAdapter.toJson(request)
+        val mediaType = "application/json; charset=utf-8".toMediaType()
+        val body = jsonBody.toRequestBody(mediaType)
+        val url = "${BASE_URL}v1beta/models/$model:streamGenerateContent?alt=sse&key=$apiKey"
+
+        val httpRequest = okhttp3.Request.Builder()
+            .url(url)
+            .post(body)
+            .addHeader("Accept", "text/event-stream")
+            .build()
+
+        val call = streamingHttpClient.newCall(httpRequest)
+        val accumulated = StringBuilder()
+
+        call.execute().use { response ->
+            if (!response.isSuccessful) {
+                val errBody = try {
+                    response.body?.string() ?: ""
+                } catch (_: Exception) {
+                    ""
+                }
+                throw GeminiStreamException(response.code, errBody)
+            }
+
+            val responseBody = response.body ?: return ""
+            responseBody.charStream().buffered().use { reader ->
+                val dataBuffer = StringBuilder()
+                while (isActiveCheck()) {
+                    val line = reader.readLine() ?: break
+                    if (line.startsWith("data:")) {
+                        val payload = line.removePrefix("data:").trim()
+                        if (payload == "[DONE]") break
+                        if (dataBuffer.isNotEmpty()) dataBuffer.append('\n')
+                        dataBuffer.append(payload)
+                    } else if (line.isBlank() && dataBuffer.isNotEmpty()) {
+                        val jsonPayload = dataBuffer.toString()
+                        dataBuffer.setLength(0)
+                        extractChunkText(jsonPayload)?.let { chunk ->
+                            if (chunk.isNotEmpty()) {
+                                accumulated.append(chunk)
+                                onChunk(chunk)
+                            }
+                        }
+                    }
+                }
+                if (!isActiveCheck()) {
+                    call.cancel()
+                } else if (dataBuffer.isNotEmpty()) {
+                    extractChunkText(dataBuffer.toString())?.let { chunk ->
+                        if (chunk.isNotEmpty()) {
+                            accumulated.append(chunk)
+                            onChunk(chunk)
+                        }
+                    }
+                }
+            }
+        }
+        return accumulated.toString()
+    }
+
+    private fun extractChunkText(jsonPayload: String): String? {
+        return try {
+            val parsed = responseAdapter.fromJson(jsonPayload)
+            val parts = parsed?.candidates?.firstOrNull()?.content?.parts ?: return null
+            buildString {
+                parts.forEach { part ->
+                    part.text?.let { append(it) }
+                }
+            }.ifEmpty { null }
+        } catch (_: Exception) {
+            null
+        }
+    }
 }
+
 

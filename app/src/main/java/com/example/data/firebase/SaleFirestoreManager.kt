@@ -5,6 +5,7 @@ import android.util.Log
 import com.example.R
 import com.example.data.db.MonthlyFinanceEntity
 import com.example.data.db.SaleRecordEntity
+import com.example.data.db.SelfTrainEntryEntity
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -86,6 +87,7 @@ class SaleFirestoreManager(
         private const val TAG = "SaleFirestoreManager"
         const val COLLECTION_SALES = "sales_records"
         const val COLLECTION_MONTHLY_FINANCES = "monthly_finances"
+        const val COLLECTION_SELF_TRAIN = "self_train_data"
         private const val FALLBACK_DATABASE_ID = "ai-studio-android-threadcr-a13ac2bc-0e33-41f6-ab5d-77ed6d0ba916"
         private val VALID_ID_CHARS = Regex("[^a-zA-Z0-9_\\-]")
 
@@ -134,6 +136,9 @@ class SaleFirestoreManager(
 
     val financesCollection: CollectionReference
         get() = firestore.collection(COLLECTION_MONTHLY_FINANCES)
+
+    val selfTrainCollection: CollectionReference
+        get() = firestore.collection(COLLECTION_SELF_TRAIN)
 
     /**
      * Converts a SaleRecordEntity into a Firestore-compatible Map matching firestore.rules schema.
@@ -207,6 +212,24 @@ class SaleFirestoreManager(
     private fun legacyFinanceDocId(id: Long, type: String): String {
         val cleanType = sanitizeDocId(type, "ENTRY", id)
         return sanitizeDocId("FIN_${cleanType}_$id", "FIN", id)
+    }
+
+    fun selfTrainDocId(id: Long, timestamp: Long): String {
+        val suffix = if (timestamp > 0L) timestamp else id
+        return sanitizeDocId("TRAIN_$suffix", "TRAIN", timestamp)
+    }
+
+    fun toFirestoreSelfTrainDocument(entry: SelfTrainEntryEntity, uid: String): Map<String, Any> {
+        return hashMapOf<String, Any>(
+            "id" to entry.id.coerceAtLeast(0L),
+            "title" to entry.title.ifBlank { "Training Note" }.take(120),
+            "content" to entry.content.ifBlank { "-" }.take(4000),
+            "isActive" to entry.isActive,
+            "timestamp" to entry.timestamp.coerceAtLeast(0L),
+            "syncedAt" to System.currentTimeMillis(),
+            "updatedAt" to FieldValue.serverTimestamp(),
+            "userId" to uid
+        )
     }
 
     /**
@@ -548,9 +571,123 @@ class SaleFirestoreManager(
         }
     }
 
+    fun fromFirestoreSelfTrainDocument(data: Map<String, Any?>): SelfTrainEntryEntity? {
+        return try {
+            val title = data["title"] as? String ?: return null
+            val content = data["content"] as? String ?: return null
+            val id = (data["id"] as? Number)?.toLong() ?: 0L
+            val isActive = data["isActive"] as? Boolean ?: true
+            val timestamp = (data["timestamp"] as? Number)?.toLong() ?: System.currentTimeMillis()
+            SelfTrainEntryEntity(
+                id = id,
+                title = title,
+                content = content,
+                isActive = isActive,
+                timestamp = timestamp
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "Error parsing Firestore self-train document: ${e.message}", e)
+            null
+        }
+    }
+
+    fun saveSelfTrain(
+        entry: SelfTrainEntryEntity,
+        onComplete: ((success: Boolean, errorMsg: String?) -> Unit)? = null
+    ) {
+        val uid = Firebase.auth.currentUser?.uid
+        if (uid.isNullOrBlank()) {
+            val msg = "Google দিয়ে সাইন ইন করা না থাকলে ক্লাউডে সংরক্ষণ সম্ভব নয়"
+            onComplete?.invoke(false, msg)
+            return
+        }
+        val docId = selfTrainDocId(entry.id, entry.timestamp)
+        val path = "$COLLECTION_SELF_TRAIN/$docId"
+        try {
+            val docData = toFirestoreSelfTrainDocument(entry, uid)
+            selfTrainCollection.document(docId)
+                .set(docData, SetOptions.merge())
+                .addOnSuccessListener {
+                    onComplete?.invoke(true, null)
+                }
+                .addOnFailureListener { e ->
+                    handleFirestoreError(e, OperationType.WRITE, path)
+                    onComplete?.invoke(false, e.localizedMessage)
+                }
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            onComplete?.invoke(false, e.localizedMessage)
+        }
+    }
+
+    suspend fun saveSelfTrainAsync(entry: SelfTrainEntryEntity): Result<String> {
+        return suspendCancellableCoroutine { continuation ->
+            saveSelfTrain(entry) { success, errorMsg ->
+                if (continuation.isActive) {
+                    if (success) {
+                        continuation.resume(Result.success(selfTrainDocId(entry.id, entry.timestamp)))
+                    } else {
+                        continuation.resume(Result.failure(Exception(errorMsg ?: "Failed to save self-train entry")))
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun deleteSelfTrainAsync(id: Long, timestamp: Long): Result<Unit> = withContext(Dispatchers.IO) {
+        val uid = Firebase.auth.currentUser?.uid
+            ?: return@withContext Result.failure(IllegalStateException("User not signed in"))
+        val docId = selfTrainDocId(id, timestamp)
+        val path = "$COLLECTION_SELF_TRAIN/$docId"
+        try {
+            selfTrainCollection.document(docId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeSelfTrainEntities(uid: String): Flow<List<SelfTrainEntryEntity>> {
+        if (uid.isBlank()) return emptyFlow()
+        return selfTrainCollection.whereEqualTo("userId", uid)
+            .snapshots()
+            .map { snapshot ->
+                snapshot.documents
+                    .mapNotNull { doc -> fromFirestoreSelfTrainDocument(doc.data ?: emptyMap()) }
+                    .sortedByDescending { it.timestamp }
+            }
+    }
+
+    suspend fun fetchAllSelfTrainFromFirestore(): List<SelfTrainEntryEntity> {
+        val uid = Firebase.auth.currentUser?.uid
+        if (uid.isNullOrBlank()) return emptyList()
+        return suspendCancellableCoroutine { continuation ->
+            try {
+                selfTrainCollection.whereEqualTo("userId", uid).get()
+                    .addOnSuccessListener { snapshot ->
+                        val list = snapshot.documents.mapNotNull { doc ->
+                            fromFirestoreSelfTrainDocument(doc.data ?: emptyMap())
+                        }.sortedByDescending { it.timestamp }
+                        if (continuation.isActive) continuation.resume(list)
+                    }
+                    .addOnFailureListener { exception ->
+                        handleFirestoreError(exception, OperationType.LIST, COLLECTION_SELF_TRAIN)
+                        if (continuation.isActive) continuation.resume(emptyList())
+                    }
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.LIST, COLLECTION_SELF_TRAIN)
+                if (continuation.isActive) continuation.resume(emptyList())
+            }
+        }
+    }
+
     suspend fun syncAllToFirestore(
         sales: List<SaleRecordEntity>,
-        finances: List<MonthlyFinanceEntity>
+        finances: List<MonthlyFinanceEntity>,
+        selfTrainEntries: List<SelfTrainEntryEntity> = emptyList()
     ): Pair<Int, Int> {
         val uid = Firebase.auth.currentUser?.uid
         if (uid.isNullOrBlank()) {
@@ -572,6 +709,10 @@ class SaleFirestoreManager(
             if (result.isSuccess) {
                 financesSynced++
             }
+        }
+
+        for (entry in selfTrainEntries) {
+            saveSelfTrainAsync(entry)
         }
 
         return Pair(salesSynced, financesSynced)

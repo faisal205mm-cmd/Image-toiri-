@@ -168,9 +168,9 @@ interface GeminiApiService {
 object GeminiClient {
     private const val BASE_URL = "https://generativelanguage.googleapis.com/"
 
-    const val MODEL_FLASH = "gemini-2.5-flash"
-    const val MODEL_PRO = "gemini-2.5-pro"
-    const val MODEL_FLASH_LITE = "gemini-2.5-flash-lite"
+    const val MODEL_FLASH_LITE = "gemini-3.5-flash-lite"
+    const val MODEL_FLASH = MODEL_FLASH_LITE
+    const val MODEL_PRO = MODEL_FLASH_LITE
 
     private val loggingInterceptor = HttpLoggingInterceptor().apply {
         level = HttpLoggingInterceptor.Level.BASIC

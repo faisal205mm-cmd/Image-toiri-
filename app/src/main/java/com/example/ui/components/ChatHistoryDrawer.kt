@@ -8,6 +8,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,13 +19,17 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -42,6 +47,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Search
@@ -50,6 +56,7 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -63,9 +70,13 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -85,6 +96,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.db.ChatSessionEntity
+import com.example.data.db.SelfTrainEntryEntity
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -106,6 +118,12 @@ fun ChatHistoryDrawerContent(
     onSaveApiKey: (String) -> Unit = {},
     onClearApiKey: () -> Unit = {},
     onTestApiKey: (String, (Boolean, String) -> Unit) -> Unit = { _, _ -> },
+    isSelfTrainEnabled: Boolean = true,
+    selfTrainEntries: List<SelfTrainEntryEntity> = emptyList(),
+    onToggleSelfTrain: (Boolean) -> Unit = {},
+    onSaveSelfTrainEntry: (Long, String, String, (Boolean, String) -> Unit) -> Unit = { _, _, _, _ -> },
+    onToggleSelfTrainEntryActive: (Long, Boolean) -> Unit = { _, _ -> },
+    onDeleteSelfTrainEntry: (Long) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var searchQuery by remember { mutableStateOf("") }
@@ -113,6 +131,7 @@ fun ChatHistoryDrawerContent(
     var renameText by remember { mutableStateOf("") }
     var showClearAllDialog by remember { mutableStateOf(false) }
     var sessionToDelete by remember { mutableStateOf<ChatSessionEntity?>(null) }
+    var showSelfTrainDialog by remember { mutableStateOf(false) }
 
     val filteredSessions = remember(sessions, searchQuery) {
         if (searchQuery.isBlank()) {
@@ -220,6 +239,19 @@ fun ChatHistoryDrawerContent(
         )
     }
 
+    // Self Train Manager Dialog
+    if (showSelfTrainDialog) {
+        SelfTrainManagerDialog(
+            isSelfTrainEnabled = isSelfTrainEnabled,
+            entries = selfTrainEntries,
+            onToggleSelfTrain = onToggleSelfTrain,
+            onSaveEntry = onSaveSelfTrainEntry,
+            onToggleEntryActive = onToggleSelfTrainEntryActive,
+            onDeleteEntry = onDeleteSelfTrainEntry,
+            onDismiss = { showSelfTrainDialog = false }
+        )
+    }
+
     Surface(
         color = MaterialTheme.colorScheme.surface,
         modifier = modifier
@@ -307,6 +339,20 @@ fun ChatHistoryDrawerContent(
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
                 )
             }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Self Train Card Option with On/Off Switch directly below Start New Chat
+            SelfTrainDrawerCard(
+                isSelfTrainEnabled = isSelfTrainEnabled,
+                activeEntryCount = selfTrainEntries.count { it.isActive },
+                totalEntryCount = selfTrainEntries.size,
+                onToggleSelfTrain = onToggleSelfTrain,
+                onOpenManager = { showSelfTrainDialog = true },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+            )
 
             Spacer(modifier = Modifier.height(10.dp))
 
@@ -782,7 +828,7 @@ fun GeminiApiKeyBar(
                     )
 
                     Text(
-                        text = "গুগল এআই স্টুডিও (Google AI Studio) এর API Key এখানে সেভ করলেই রিয়েল-টাইম চ্যাটিং ও স্মার্ট পরামর্শ (Gemini 3.8 Flash) সম্পূর্ণ সক্রিয় হবে:",
+                        text = "গুগল এআই স্টুডিও (Google AI Studio) এর API Key এখানে সেভ করলেই রিয়েল-টাইম চ্যাটিং ও স্মার্ট পরামর্শ (Gemini 3.5 Flash Lite) সম্পূর্ণ সক্রিয় হবে:",
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 16.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -955,6 +1001,515 @@ fun GeminiApiKeyBar(
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                     color = if (isSuccess) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onErrorContainer
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SelfTrainDrawerCard(
+    isSelfTrainEnabled: Boolean,
+    activeEntryCount: Int,
+    totalEntryCount: Int,
+    onToggleSelfTrain: (Boolean) -> Unit,
+    onOpenManager: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (isSelfTrainEnabled) {
+            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+        },
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isSelfTrainEnabled) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+            }
+        ),
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable { onOpenManager() }
+            .testTag("drawer_self_train_card")
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isSelfTrainEnabled) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.12f)
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Psychology,
+                        contentDescription = "Self Train",
+                        tint = if (isSelfTrainEnabled) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(10.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "Self Train",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = if (isSelfTrainEnabled) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
+                            }
+                        ) {
+                            Text(
+                                text = if (isSelfTrainEnabled) "ON" else "OFF",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = if (isSelfTrainEnabled) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(2.dp))
+
+                    Text(
+                        text = when {
+                            !isSelfTrainEnabled -> "বন্ধ আছে • ট্যাপ করে ডাটা দেখুন"
+                            totalEntryCount == 0 -> "ট্যাপ করে আপনার ডাটা দিয়ে AI ট্রেইন করুন"
+                            else -> "$activeEntryCount টি ডাটা সক্রিয় • ট্যাপ করে এডিট করুন"
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = if (isSelfTrainEnabled) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(6.dp))
+
+            Switch(
+                checked = isSelfTrainEnabled,
+                onCheckedChange = onToggleSelfTrain,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                    checkedTrackColor = MaterialTheme.colorScheme.primary
+                ),
+                modifier = Modifier.testTag("self_train_switch")
+            )
+        }
+    }
+}
+
+@Composable
+fun SelfTrainManagerDialog(
+    isSelfTrainEnabled: Boolean,
+    entries: List<SelfTrainEntryEntity>,
+    onToggleSelfTrain: (Boolean) -> Unit,
+    onSaveEntry: (Long, String, String, (Boolean, String) -> Unit) -> Unit,
+    onToggleEntryActive: (Long, Boolean) -> Unit,
+    onDeleteEntry: (Long) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var editingId by remember { mutableStateOf(0L) }
+    var titleInput by remember { mutableStateOf("") }
+    var contentInput by remember { mutableStateOf("") }
+    var feedbackMessage by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+
+    val quickTemplates = remember {
+        listOf(
+            "পণ্যের দাম তালিকা" to "আমাদের দোকানের পণ্যের নির্ধারিত দাম:\n- থ্রি পিস: ১২৫০ টাকা\n- জামদানি শাড়ি: ৩৫০০ টাকা\n- পাঞ্জাবি: ১৬০০ টাকা",
+            "ডেলিভারি ও রিটার্ন নিয়ম" to "ঢাকার ভেতরে ডেলিভারি চার্জ ৭০ টাকা (২৪-৪৮ ঘণ্টা), ঢাকার বাইরে ১৩০ টাকা। প্রোডাক্ট হাতে পাওয়ার পর ৩ দিনের মধ্যে এক্সচেঞ্জ করা যাবে।",
+            "কাস্টমার রেসপন্স স্টাইল" to "সবসময় কাস্টমারদের সাথে আন্তরিকভাবে 'আসসালামু আলাইকুম' দিয়ে কথা শুরু করবে এবং ভদ্রভাবে পণ্যের গুণগত মান বোঝাবে।",
+            "ডিসকাউন্ট ও বাকি নীতি" to "একসাথে ২টি বা তার বেশি প্রোডাক্ট নিলে ১০% ডিসকাউন্ট দেওয়া হবে। নিয়মিত কাস্টমারদের সর্বোচ্চ ৩০% পর্যন্ত বকেয়া রাখা যাবে।"
+        )
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .widthIn(max = 540.dp)
+                .heightIn(max = 680.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp)
+            ) {
+                // Header Row
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Psychology,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = "Self Train (AI প্রশিক্ষণ)",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (isSelfTrainEnabled) "সক্রিয় • AI আপনার ডাটা অনুসরণ করছে" else "বন্ধ • AI আপনার ডাটা ব্যবহার করছে না",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isSelfTrainEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Switch(
+                        checked = isSelfTrainEnabled,
+                        onCheckedChange = onToggleSelfTrain,
+                        modifier = Modifier.testTag("self_train_dialog_switch")
+                    )
+
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close Self Train Dialog"
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "এখানে আপনার দোকানের পণ্যের দাম, ডেলিভারি নিয়ম, কাস্টমার উত্তর বা ব্যক্তিগত যেকোনো ডাটা লিখে সেভ করুন। Switch অন থাকলে AI সবসময় আপনার দেওয়া তথ্য অনুযায়ী উত্তর দেবে।",
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 16.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Quick Templates
+                    Text(
+                        text = "দ্রুত টেমপ্লেট (ট্যাপ করে বসান):",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                    ) {
+                        quickTemplates.forEach { (presetTitle, presetContent) ->
+                            AssistChip(
+                                onClick = {
+                                    editingId = 0L
+                                    titleInput = presetTitle
+                                    contentInput = presetContent
+                                    feedbackMessage = null
+                                },
+                                label = {
+                                    Text(
+                                        text = presetTitle,
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    OutlinedTextField(
+                        value = titleInput,
+                        onValueChange = {
+                            titleInput = it
+                            feedbackMessage = null
+                        },
+                        label = { Text("শিরোনাম (যেমন: শাড়ির দাম / দোকানের নিয়ম)") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("self_train_title_input")
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    OutlinedTextField(
+                        value = contentInput,
+                        onValueChange = {
+                            contentInput = it
+                            feedbackMessage = null
+                        },
+                        label = { Text("প্রশিক্ষণের ডাটা / নির্দেশনা লিখুন") },
+                        placeholder = { Text("উদাহরণ: আমাদের দোকানের ঠিকানা নিউ মার্কেট, ২য় তলা। সব কাস্টমারকে ১০% ছাড়ের কথা বলবে...") },
+                        minLines = 3,
+                        maxLines = 6,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("self_train_content_input")
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Button(
+                            onClick = {
+                                onSaveEntry(editingId, titleInput, contentInput) { success, msg ->
+                                    feedbackMessage = Pair(success, msg)
+                                    if (success) {
+                                        editingId = 0L
+                                        titleInput = ""
+                                        contentInput = ""
+                                    }
+                                }
+                            },
+                            enabled = titleInput.isNotBlank() && contentInput.isNotBlank(),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("save_self_train_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (editingId > 0L) "আপডেট ও ট্রেইন করুন" else "সেভ ও AI ট্রেইন করুন")
+                        }
+
+                        if (editingId > 0L) {
+                            OutlinedButton(
+                                onClick = {
+                                    editingId = 0L
+                                    titleInput = ""
+                                    contentInput = ""
+                                    feedbackMessage = null
+                                },
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("বাতিল")
+                            }
+                        }
+                    }
+
+                    if (feedbackMessage != null) {
+                        val (ok, msg) = feedbackMessage!!
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (ok) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                            } else {
+                                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (ok) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Text(
+                        text = "সংরক্ষিত ট্রেনিং ডাটা (${entries.size} টি)",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    if (entries.isEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "এখনও কোনো Self Train ডাটা যোগ করা হয়নি। উপরে তথ্য লিখে সেভ করলে AI তা শিখে নেবে এবং ফায়ারবেস ক্লাউডেও জমা থাকবে।",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(14.dp)
+                            )
+                        }
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            entries.forEach { entry ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (entry.isActive) {
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f)
+                                    },
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (entry.isActive) {
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)
+                                        } else {
+                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                                        }
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                text = entry.title,
+                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                                color = if (entry.isActive) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Switch(
+                                                checked = entry.isActive,
+                                                onCheckedChange = { checked ->
+                                                    onToggleEntryActive(entry.id, checked)
+                                                }
+                                            )
+                                        }
+
+                                        Text(
+                                            text = entry.content,
+                                            style = MaterialTheme.typography.bodySmall.copy(lineHeight = 17.sp),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 4,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+
+                                        Row(
+                                            horizontalArrangement = Arrangement.End,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            TextButton(
+                                                onClick = {
+                                                    editingId = entry.id
+                                                    titleInput = entry.title
+                                                    contentInput = entry.content
+                                                    feedbackMessage = null
+                                                }
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Edit,
+                                                    contentDescription = "Edit",
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("এডিট", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                            TextButton(
+                                                onClick = { onDeleteEntry(entry.id) }
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.DeleteOutline,
+                                                    contentDescription = "Delete",
+                                                    tint = MaterialTheme.colorScheme.error,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    "মুছুন",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.error
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

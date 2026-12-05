@@ -54,6 +54,19 @@ function validFinancePayload(uid, type = "EXPENSE") {
   };
 }
 
+function validSelfTrainPayload(uid, title = "Shop Rules") {
+  return {
+    id: 1,
+    title,
+    content: "All Eid Sharee discounts are 10% for VIP customers.",
+    isActive: true,
+    timestamp: 1765000000000,
+    syncedAt: 1765000001000,
+    updatedAt: new Date(Date.now() - 1000),
+    userId: uid,
+  };
+}
+
 before(async () => {
   const rules = fs.readFileSync("./firestore.rules", "utf8");
   testEnv = await initializeTestEnvironment({
@@ -242,3 +255,45 @@ test("Value, timestamp & ID validation: invalid IDs, future timestamps, negative
     })
   );
 });
+
+// --- Self Train Data Rules Tests ---
+test("Self Train Data: unauthenticated denied, owner CRUD allowed, cross-user isolated, and schema validated", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  await assertFails(unauthDb.collection("self_train_data").doc("TRAIN_1").set(validSelfTrainPayload(ALICE_UID)));
+  await assertFails(unauthDb.collection("self_train_data").where("userId", "==", ALICE_UID).get());
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const docRef = aliceDb.collection("self_train_data").doc("TRAIN_1");
+  await assertSucceeds(docRef.set(validSelfTrainPayload(ALICE_UID), { merge: true }));
+  await assertSucceeds(
+    docRef.set(
+      { ...validSelfTrainPayload(ALICE_UID), isActive: false, updatedAt: new Date(Date.now() - 500) },
+      { merge: true }
+    )
+  );
+  await assertSucceeds(aliceDb.collection("self_train_data").where("userId", "==", ALICE_UID).get());
+
+  // Cross-user isolation
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  await assertFails(bobDb.collection("self_train_data").doc("TRAIN_1").get());
+  await assertFails(bobDb.collection("self_train_data").where("userId", "==", ALICE_UID).get());
+  await assertFails(bobDb.collection("self_train_data").doc("TRAIN_1").update({ isActive: true }));
+  await assertFails(bobDb.collection("self_train_data").doc("TRAIN_1").delete());
+
+  // Schema validation: ghost field and empty title rejected
+  await assertFails(
+    aliceDb.collection("self_train_data").doc("TRAIN_GHOST").set({
+      ...validSelfTrainPayload(ALICE_UID),
+      extraField: "bad",
+    })
+  );
+  await assertFails(
+    aliceDb.collection("self_train_data").doc("TRAIN_EMPTY").set({
+      ...validSelfTrainPayload(ALICE_UID, ""),
+    })
+  );
+
+  // Clean up own entry succeeds
+  await assertSucceeds(docRef.delete());
+});
+

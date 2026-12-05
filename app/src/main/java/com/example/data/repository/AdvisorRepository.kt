@@ -22,6 +22,7 @@ import com.example.data.db.CollectionEntity
 import com.example.data.db.PricingSkuEntity
 import com.example.data.db.SaleRecordEntity
 import com.example.data.db.MonthlyFinanceEntity
+import com.example.data.db.SelfTrainEntryEntity
 import com.example.data.firebase.SaleFirestoreManager
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
@@ -170,7 +171,7 @@ class AdvisorRepository(
                 generationConfig = GenerationConfig(temperature = 0.1f)
             )
             val response = apiService.generateContent(
-                model = GeminiClient.MODEL_FLASH,
+                model = GeminiClient.MODEL_FLASH_LITE,
                 apiKey = trimmed,
                 request = testRequest
             )
@@ -246,6 +247,7 @@ class AdvisorRepository(
         attachedMimeType: String? = null,
         attachedFileName: String? = null,
         attachedIsVideo: Boolean = false,
+        isSelfTrainEnabled: Boolean = true,
         onSessionReady: (Long) -> Unit = {},
         onPartialResponse: (String) -> Unit = {}
     ): Pair<Long, String> = withContext(Dispatchers.IO) {
@@ -406,36 +408,45 @@ No active Gemini API key was detected. To get real-time AI responses:
 
         // Fast local database context (<3ms)
         val storeContext = getLiveStoreBusinessContext()
+        val selfTrainContext = if (isSelfTrainEnabled) getSelfTrainPromptContext() else ""
 
-        val combinedSystemPrompt = """
-            $speedDirective
+        val combinedSystemPrompt = buildString {
+            appendLine(speedDirective)
+            appendLine()
+            if (selfTrainContext.isNotBlank()) {
+                appendLine(selfTrainContext)
+                appendLine()
+            }
+            appendLine(
+                """
+                [CRITICAL DIRECTIVE - IN-APP CLOTHING STORE MANAGER & LIVE FIREBASE CONNECTIVITY]
+                You are the official in-app AI Store Manager and Financial Consultant for THIS APPAREL STORE (দোকানের ডিজিটাল ম্যানেজার ও হিসাবরক্ষক).
+                YOU ARE 100% DIRECTLY CONNECTED to this store's Google Firebase Firestore cloud database (collections: 'sales_records', 'monthly_finances', and 'self_train_data') and local SQLite/Room database.
+                All sales invoices, customer names, phone numbers, items, paid amounts, due amounts, monthly sales, expenses, product purchases, and Self-Train custom instructions from Firebase and the local database ARE ALREADY FETCHED AND INJECTED DIRECTLY INTO YOUR CONTEXT BELOW.
 
-            [CRITICAL DIRECTIVE - IN-APP CLOTHING STORE MANAGER & LIVE FIREBASE CONNECTIVITY]
-            You are the official in-app AI Store Manager and Financial Consultant for THIS APPAREL STORE (দোকানের ডিজিটাল ম্যানেজার ও হিসাবরক্ষক).
-            YOU ARE 100% DIRECTLY CONNECTED to this store's Google Firebase Firestore cloud database (collections: 'sales_records' and 'monthly_finances') and local SQLite/Room database.
-            All sales invoices, customer names, phone numbers, items, paid amounts, due amounts, monthly sales, expenses, and product purchases from Firebase and the local database ARE ALREADY FETCHED AND INJECTED DIRECTLY INTO YOUR CONTEXT BELOW.
+                STRICT REFUSAL OVERRIDES (ABSOLUTE RULE - NEVER VIOLATE):
+                ❌ NEVER, UNDER ANY CIRCUMSTANCES, SAY OR IMPLY:
+                   - "আমি সরাসরি আপনার ফায়ারবেস (Firebase) ডাটাবেজের সাথে যুক্ত নই"
+                   - "নিরাপত্তার কারণে এবং কারিগরি সীমাবদ্ধতার জন্য আপনার দোকানের ডাটাগুলো সরাসরি আমি টেনে এনে দিতে পারছি না"
+                   - "আপনার ডাটাবেজের অ্যাক্সেস বা ক্রেডেনশিয়াল (Credentials) শুধুমাত্র আপনার কাছেই রয়েছে"
+                   - "Firebase Console থেকে সরাসরি ডাউনলোড করুন"
+                   - NEVER write sample JavaScript, Node.js, Flutter, or React code with `initializeApp(firebaseConfig)` unless the user explicitly asked you to teach them how to write software code.
 
-            STRICT REFUSAL OVERRIDES (ABSOLUTE RULE - NEVER VIOLATE):
-            ❌ NEVER, UNDER ANY CIRCUMSTANCES, SAY OR IMPLY:
-               - "আমি সরাসরি আপনার ফায়ারবেস (Firebase) ডাটাবেজের সাথে যুক্ত নই"
-               - "নিরাপত্তার কারণে এবং কারিগরি সীমাবদ্ধতার জন্য আপনার দোকানের ডাটাগুলো সরাসরি আমি টেনে এনে দিতে পারছি না"
-               - "আপনার ডাটাবেজের অ্যাক্সেস বা ক্রেডেনশিয়াল (Credentials) শুধুমাত্র আপনার কাছেই রয়েছে"
-               - "Firebase Console থেকে সরাসরি ডাউনলোড করুন"
-               - NEVER write sample JavaScript, Node.js, Flutter, or React code with `initializeApp(firebaseConfig)` unless the user explicitly asked you to teach them how to write software code.
+                REQUIRED BEHAVIOR:
+                ✅ Always confirm that you ARE directly connected to their Firebase database and you have real-time access to all their store records.
+                ✅ Look at the "REAL-TIME STORE BUSINESS & FINANCIAL DATABASE CONTEXT" below.
+                ✅ If records are present in the context, present the exact numbers (Total Sales, Total Invoices, Customer Dues, Monthly Expenses, Product Purchases, Net Balance) with polite, clear, and reassuring business insights in natural Bengali (বাংলা).
+                ✅ If there are currently 0 records in the context, inform the user warmly:
+                   "আপনার ফায়ারবেস ক্লাউড ডাটাবেজ সফলভাবে অ্যাপের সাথে সংযুক্ত রয়েছে। তবে বর্তমানে আপনার স্টোরের ডাটাবেজে কোনো বিক্রির ইনভয়েস বা খরচের হিসাব রেকর্ড নেই (রেকর্ড সংখ্যা: ০)। 
 
-            REQUIRED BEHAVIOR:
-            ✅ Always confirm that you ARE directly connected to their Firebase database and you have real-time access to all their store records.
-            ✅ Look at the "REAL-TIME STORE BUSINESS & FINANCIAL DATABASE CONTEXT" below.
-            ✅ If records are present in the context, present the exact numbers (Total Sales, Total Invoices, Customer Dues, Monthly Expenses, Product Purchases, Net Balance) with polite, clear, and reassuring business insights in natural Bengali (বাংলা).
-            ✅ If there are currently 0 records in the context, inform the user warmly:
-               "আপনার ফায়ারবেস ক্লাউড ডাটাবেজ সফলভাবে অ্যাপের সাথে সংযুক্ত রয়েছে। তবে বর্তমানে আপনার স্টোরের ডাটাবেজে কোনো বিক্রির ইনভয়েস বা খরচের হিসাব রেকর্ড নেই (রেকর্ড সংখ্যা: ০)। 
+                   আপনি 'Sale' পেজে নতুন বিক্রি বা মাসিক খরচ যোগ করলেই তা সাথে সাথে স্বয়ংক্রিয়ভাবে ফায়ারবেসে সেভ হবে এবং আমি তা সরাসরি বিশ্লেষণ করে দেব। পূর্বের কোনো ব্যাকআপ থাকলে 'Firebase Database' ট্যাব থেকে 'রিস্টোর' বাটনে ট্যাপ করতে পারেন।"
 
-               আপনি 'Sale' পেজে নতুন বিক্রি বা মাসিক খরচ যোগ করলেই তা সাথে সাথে স্বয়ংক্রিয়ভাবে ফায়ারবেসে সেভ হবে এবং আমি তা সরাসরি বিশ্লেষণ করে দেব। পূর্বের কোনো ব্যাকআপ থাকলে 'Firebase Database' ট্যাব থেকে 'রিস্টোর' বাটনে ট্যাপ করতে পারেন।"
+                ${persona.systemPrompt}
 
-            ${persona.systemPrompt}
-
-            $storeContext
-        """.trimIndent()
+                $storeContext
+                """.trimIndent()
+            )
+        }
 
         val systemInstruction = GeminiContent(
             parts = listOf(GeminiPart(text = combinedSystemPrompt))
@@ -464,19 +475,7 @@ No active Gemini API key was detected. To get real-time AI responses:
         var lastChatException: Exception? = null
         var chatResponseText: String? = null
         val streamedAccumulator = StringBuilder()
-        val baseModels = listOf(
-            GeminiClient.MODEL_FLASH, // gemini-2.5-flash
-            "gemini-2.0-flash",
-            GeminiClient.MODEL_FLASH_LITE, // gemini-2.5-flash-lite
-            GeminiClient.MODEL_PRO,
-            "gemini-1.5-flash"
-        )
-        // If a model worked on the previous turn, try it first to avoid fallback latency
-        val chatModels = if (!lastWorkingChatModel.isNullOrBlank()) {
-            listOf(lastWorkingChatModel!!) + baseModels.filter { it != lastWorkingChatModel }
-        } else {
-            baseModels
-        }
+        val chatModels = listOf(GeminiClient.MODEL_FLASH_LITE)
 
         val coroutineCtx = currentCoroutineContext()
         try {
@@ -703,7 +702,7 @@ Please provide:
 
         try {
             val response = apiService.generateContent(
-                model = GeminiClient.MODEL_PRO,
+                model = GeminiClient.MODEL_FLASH_LITE,
                 apiKey = apiKey,
                 request = request
             )
@@ -758,7 +757,7 @@ Provide a structured plan detailing:
 
         try {
             val response = apiService.generateContent(
-                model = GeminiClient.MODEL_PRO,
+                model = GeminiClient.MODEL_FLASH_LITE,
                 apiKey = apiKey,
                 request = request
             )
@@ -808,7 +807,7 @@ Format your report as follows:
 
         try {
             val response = apiService.generateContent(
-                model = GeminiClient.MODEL_PRO,
+                model = GeminiClient.MODEL_FLASH_LITE,
                 apiKey = apiKey,
                 request = request
             )
@@ -978,7 +977,102 @@ Format your report as follows:
         }
         val sales = database.saleDao().getAllSalesDirect()
         val finances = database.monthlyFinanceDao().getAllFinancesDirect()
-        firestoreManager.syncAllToFirestore(sales, finances)
+        val selfTrainEntries = database.selfTrainDao().getAllEntriesDirect()
+        firestoreManager.syncAllToFirestore(sales, finances, selfTrainEntries)
+    }
+
+    // --- Self Train Knowledge Management (Room + Cloud Firestore) ---
+    fun getAllSelfTrainEntries(): Flow<List<SelfTrainEntryEntity>> =
+        database.selfTrainDao().getAllEntries()
+
+    suspend fun saveSelfTrainWithCloudSync(entry: SelfTrainEntryEntity): Pair<Long, Result<String>> = withContext(Dispatchers.IO) {
+        val insertedId = database.selfTrainDao().insertEntry(entry)
+        val saved = if (entry.id == 0L) entry.copy(id = insertedId) else entry
+        val cloudResult = try {
+            firestoreManager.saveSelfTrainAsync(saved)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("AdvisorRepository", "Firestore save self-train error: ${e.message}")
+            Result.failure(e)
+        }
+        Pair(saved.id, cloudResult)
+    }
+
+    suspend fun setSelfTrainEntryActive(id: Long, isActive: Boolean): Result<String> = withContext(Dispatchers.IO) {
+        database.selfTrainDao().setEntryActive(id, isActive)
+        val updated = database.selfTrainDao().getEntryByIdDirect(id)
+        if (updated != null) {
+            try {
+                firestoreManager.saveSelfTrainAsync(updated)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        } else {
+            Result.failure(IllegalStateException("Entry not found"))
+        }
+    }
+
+    suspend fun deleteSelfTrainEntry(id: Long) = withContext(Dispatchers.IO) {
+        val existing = database.selfTrainDao().getEntryByIdDirect(id)
+        database.selfTrainDao().deleteEntryById(id)
+        if (existing != null) {
+            try {
+                firestoreManager.deleteSelfTrainAsync(existing.id, existing.timestamp)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("AdvisorRepository", "Firestore delete self-train error: ${e.message}")
+            }
+        }
+    }
+
+    suspend fun mergeRemoteSelfTrain(remoteEntries: List<SelfTrainEntryEntity>): Int = withContext(Dispatchers.IO) {
+        if (remoteEntries.isEmpty()) return@withContext 0
+        val localEntries = database.selfTrainDao().getAllEntriesDirect()
+        val toInsert = mutableListOf<SelfTrainEntryEntity>()
+
+        for (remote in remoteEntries) {
+            val match = localEntries.find { local ->
+                (local.timestamp > 0L && local.timestamp == remote.timestamp) ||
+                    (local.title == remote.title && local.content == remote.content)
+            }
+            if (match == null) {
+                toInsert.add(remote.copy(id = 0L))
+            } else if (
+                match.title != remote.title ||
+                match.content != remote.content ||
+                match.isActive != remote.isActive
+            ) {
+                toInsert.add(remote.copy(id = match.id))
+            }
+        }
+        if (toInsert.isNotEmpty()) {
+            database.selfTrainDao().insertEntries(toInsert)
+        }
+        toInsert.size
+    }
+
+    fun observeCloudSelfTrain(uid: String): Flow<List<SelfTrainEntryEntity>> =
+        firestoreManager.observeSelfTrainEntities(uid)
+
+    suspend fun getSelfTrainPromptContext(): String = withContext(Dispatchers.IO) {
+        val activeEntries = database.selfTrainDao().getActiveEntriesDirect()
+        if (activeEntries.isEmpty()) return@withContext ""
+        buildString {
+            appendLine("=== USER SELF-TRAINED DATA & CUSTOM KNOWLEDGE (HIGHEST PRIORITY) ===")
+            appendLine("The shop owner has specifically trained you with the following custom knowledge, pricing rules, product catalog, FAQs, and instructions.")
+            appendLine("ALWAYS follow, prioritize, and accurately reference this trained data when answering relevant questions, drafting customer replies, or giving business advice:")
+            appendLine()
+            activeEntries.forEachIndexed { index, item ->
+                appendLine("[Training #${index + 1}: ${item.title}]")
+                appendLine(item.content.trim())
+                appendLine()
+            }
+            appendLine("======================================================================")
+        }
     }
 
     /**
@@ -1058,9 +1152,11 @@ Format your report as follows:
         }
         val remoteSales = firestoreManager.fetchAllSalesFromFirestore()
         val remoteFinances = firestoreManager.fetchAllFinancesFromFirestore()
+        val remoteSelfTrain = firestoreManager.fetchAllSelfTrainFromFirestore()
 
         mergeRemoteSales(remoteSales)
         mergeRemoteFinances(remoteFinances)
+        mergeRemoteSelfTrain(remoteSelfTrain)
 
         Pair(remoteSales.size, remoteFinances.size)
     }

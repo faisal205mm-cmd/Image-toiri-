@@ -49,6 +49,22 @@
         "userId": { "type": "string", "description": "Firebase Auth UID of the record owner" }
       },
       "required": ["type", "title", "amount", "userId"]
+    },
+    "SelfTrainEntry": {
+      "title": "SelfTrainEntry",
+      "description": "User-provided custom business knowledge and training instructions for the AI advisor.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "number", "description": "Local Room entry ID" },
+        "title": { "type": "string", "description": "Short topic or rule title" },
+        "content": { "type": "string", "description": "Custom training knowledge or instruction content" },
+        "isActive": { "type": "boolean", "description": "Whether this training entry is enabled" },
+        "timestamp": { "type": "number", "description": "Epoch timestamp of creation" },
+        "syncedAt": { "type": "number", "description": "Epoch sync timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" },
+        "userId": { "type": "string", "description": "Firebase Auth UID of the record owner" }
+      },
+      "required": ["title", "content", "userId"]
     }
   },
   "firestore": {
@@ -59,6 +75,11 @@
     "/monthly_finances/{financeId}": {
       "schema": { "$ref": "#/entities/MonthlyFinance" },
       "description": "Collection of business monthly income and expense entries"
+    },
+    "/self_train_data/{entryId}": {
+      "schema": { "$ref": "#/entities/SelfTrainEntry" },
+      "description": "Collection of user-authored AI self-training knowledge entries"
     }
   }
 }
+

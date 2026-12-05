@@ -108,3 +108,13 @@ data class MonthlyFinanceEntity(
     val timestamp: Long = System.currentTimeMillis()
 )
 
+@Entity(tableName = "self_train_entries")
+data class SelfTrainEntryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val content: String,
+    val isActive: Boolean = true,
+    val timestamp: Long = System.currentTimeMillis()
+)
+
+

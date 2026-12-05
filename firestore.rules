@@ -62,6 +62,17 @@ service cloud.firestore {
              (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
     }
 
+    function isValidSelfTrainEntry(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.content is string && data.content.size() >= 1 && data.content.size() <= 4000 &&
+             (!('id' in data) || (data.id is int && data.id >= 0)) &&
+             (!('isActive' in data) || (data.isActive is bool)) &&
+             (!('timestamp' in data) || (data.timestamp is int && data.timestamp >= 0)) &&
+             (!('syncedAt' in data) || (data.syncedAt is int && data.syncedAt >= 0)) &&
+             (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+    }
+
     // Sales Records Collection (isolated strictly per authenticated owner)
     match /sales_records/{invoiceId} {
       allow get: if isSignedIn() &&
@@ -133,5 +144,38 @@ service cloud.firestore {
                        isValidId(financeId) &&
                        existing().userId == request.auth.uid;
     }
+
+    // Self Train Knowledge Collection (isolated strictly per authenticated owner)
+    match /self_train_data/{entryId} {
+      allow get: if isSignedIn() &&
+                    isValidId(entryId) &&
+                    existing().userId == request.auth.uid;
+
+      allow list: if isSignedIn() &&
+                     existing().userId == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+                       isValidId(entryId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['title', 'content', 'userId']) &&
+                       incoming().keys().hasOnly([
+                         'id', 'title', 'content', 'isActive', 'timestamp', 'syncedAt', 'updatedAt', 'userId'
+                       ]) &&
+                       isValidSelfTrainEntry(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(entryId) &&
+                       isValidSelfTrainEntry(incoming()) &&
+                       existing().userId == request.auth.uid &&
+                       incoming().userId == existing().userId &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'id', 'title', 'content', 'isActive', 'timestamp', 'syncedAt', 'updatedAt'
+                       ]);
+
+      allow delete: if isSignedIn() &&
+                       isValidId(entryId) &&
+                       existing().userId == request.auth.uid;
+    }
   }
 }
+

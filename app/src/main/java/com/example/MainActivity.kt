@@ -125,6 +125,8 @@ fun MainAppContainer(viewModel: AdvisorViewModel) {
     val isApiKeyTesting by viewModel.apiKeyTesting.collectAsStateWithLifecycle()
     val selectedMainTab by viewModel.selectedMainTab.collectAsStateWithLifecycle()
     val allFinances by viewModel.allFinances.collectAsStateWithLifecycle()
+    val isSelfTrainEnabled by viewModel.isSelfTrainEnabled.collectAsStateWithLifecycle()
+    val selfTrainEntries by viewModel.selfTrainEntries.collectAsStateWithLifecycle()
 
     var showApiKeysDialog by remember { mutableStateOf(false) }
     var showTopMoreMenu by remember { mutableStateOf(false) }
@@ -172,6 +174,20 @@ fun MainAppContainer(viewModel: AdvisorViewModel) {
                         },
                         onTestApiKey = { key, onComplete ->
                             viewModel.testApiKey(key, onComplete)
+                        },
+                        isSelfTrainEnabled = isSelfTrainEnabled,
+                        selfTrainEntries = selfTrainEntries,
+                        onToggleSelfTrain = { enabled ->
+                            viewModel.toggleSelfTrain(enabled)
+                        },
+                        onSaveSelfTrainEntry = { existingId, title, content, onResult ->
+                            viewModel.saveSelfTrainEntry(existingId, title, content, onResult)
+                        },
+                        onToggleSelfTrainEntryActive = { id, isActive ->
+                            viewModel.toggleSelfTrainEntryActive(id, isActive)
+                        },
+                        onDeleteSelfTrainEntry = { id ->
+                            viewModel.deleteSelfTrainEntry(id)
                         }
                     )
                 }
@@ -209,36 +225,6 @@ fun MainAppContainer(viewModel: AdvisorViewModel) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = Color(0xFFE8F5E9),
-                                border = BorderStroke(1.dp, Color(0xFF00C853).copy(alpha = 0.5f)),
-                                modifier = Modifier
-                                    .padding(end = 4.dp)
-                                    .testTag("gemini_38_flash_model_badge")
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.AutoAwesome,
-                                        contentDescription = "Gemini 3.8 Flash Active",
-                                        tint = Color(0xFF00A859),
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = "3.8 Flash",
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 11.sp
-                                        ),
-                                        color = Color(0xFF007A3D)
-                                    )
-                                }
-                            }
-
                             IconButton(
                                 onClick = {
                                     showApiKeysDialog = true

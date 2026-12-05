@@ -166,3 +166,31 @@ interface MonthlyFinanceDao {
     suspend fun clearAllFinances()
 }
 
+@Dao
+interface SelfTrainDao {
+    @Query("SELECT * FROM self_train_entries ORDER BY timestamp DESC")
+    fun getAllEntries(): Flow<List<SelfTrainEntryEntity>>
+
+    @Query("SELECT * FROM self_train_entries ORDER BY timestamp DESC")
+    suspend fun getAllEntriesDirect(): List<SelfTrainEntryEntity>
+
+    @Query("SELECT * FROM self_train_entries WHERE isActive = 1 ORDER BY timestamp DESC")
+    suspend fun getActiveEntriesDirect(): List<SelfTrainEntryEntity>
+
+    @Query("SELECT * FROM self_train_entries WHERE id = :id LIMIT 1")
+    suspend fun getEntryByIdDirect(id: Long): SelfTrainEntryEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertEntry(entry: SelfTrainEntryEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertEntries(entries: List<SelfTrainEntryEntity>): List<Long>
+
+    @Query("UPDATE self_train_entries SET isActive = :isActive WHERE id = :id")
+    suspend fun setEntryActive(id: Long, isActive: Boolean)
+
+    @Query("DELETE FROM self_train_entries WHERE id = :id")
+    suspend fun deleteEntryById(id: Long)
+}
+
+

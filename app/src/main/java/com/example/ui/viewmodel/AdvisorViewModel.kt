@@ -12,6 +12,7 @@ import com.example.data.db.CollectionEntity
 import com.example.data.db.PricingSkuEntity
 import com.example.data.db.SaleRecordEntity
 import com.example.data.db.MonthlyFinanceEntity
+import com.example.data.db.SelfTrainEntryEntity
 import com.example.data.repository.AdvisorPersona
 import com.example.data.repository.AdvisorRepository
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -103,6 +104,16 @@ class AdvisorViewModel(application: Application) : AndroidViewModel(application)
         val updated = enabled ?: !_autoVoiceReply.value
         _autoVoiceReply.value = updated
         prefs.edit().putBoolean("auto_voice_reply", updated).apply()
+    }
+
+    // Self Train On/Off Switch & Custom Training Entries
+    private val _isSelfTrainEnabled = MutableStateFlow(prefs.getBoolean("self_train_enabled", true))
+    val isSelfTrainEnabled: StateFlow<Boolean> = _isSelfTrainEnabled.asStateFlow()
+
+    fun toggleSelfTrain(enabled: Boolean? = null) {
+        val updated = enabled ?: !_isSelfTrainEnabled.value
+        _isSelfTrainEnabled.value = updated
+        prefs.edit().putBoolean("self_train_enabled", updated).apply()
     }
 
     fun startVoiceInput(onCompletedText: ((String) -> Unit)? = null) {
@@ -217,6 +228,22 @@ class AdvisorViewModel(application: Application) : AndroidViewModel(application)
                     }
                     .collect { remoteFinances ->
                         repository.mergeRemoteFinances(remoteFinances)
+                    }
+            }
+
+            launch {
+                repository.observeCloudSelfTrain(uid)
+                    .catch { error ->
+                        val causes = generateSequence(error) { it.cause }
+                        val firestoreError = causes.firstOrNull { it is FirebaseFirestoreException }
+                        if (error is CancellationException && firestoreError == null) {
+                            throw error
+                        }
+                        val actual = firestoreError ?: error
+                        Log.e("AdvisorViewModel", "Cloud self-train listener error: ${actual.message}", actual)
+                    }
+                    .collect { remoteSelfTrain ->
+                        repository.mergeRemoteSelfTrain(remoteSelfTrain)
                     }
             }
         }
@@ -645,6 +672,63 @@ class AdvisorViewModel(application: Application) : AndroidViewModel(application)
             initialValue = emptyList()
         )
 
+    val selfTrainEntries: StateFlow<List<SelfTrainEntryEntity>> = repository.getAllSelfTrainEntries()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+
+    fun saveSelfTrainEntry(
+        existingId: Long = 0L,
+        title: String,
+        content: String,
+        onResult: ((Boolean, String) -> Unit)? = null
+    ) {
+        val cleanTitle = title.trim()
+        val cleanContent = content.trim()
+        if (cleanTitle.isBlank() || cleanContent.isBlank()) {
+            onResult?.invoke(false, "শিরোনাম এবং প্রশিক্ষণের তথ্য উভয়ই লিখুন।")
+            return
+        }
+        viewModelScope.launch {
+            val existing = if (existingId > 0L) selfTrainEntries.value.find { it.id == existingId } else null
+            val entry = SelfTrainEntryEntity(
+                id = existing?.id ?: 0L,
+                title = cleanTitle.take(120),
+                content = cleanContent.take(4000),
+                isActive = existing?.isActive ?: true,
+                timestamp = existing?.timestamp ?: System.currentTimeMillis()
+            )
+            val (_, cloudResult) = repository.saveSelfTrainWithCloudSync(entry)
+            val isSignedIn = com.example.data.firebase.FirebaseAuthManager.currentUser.value != null
+            cloudResult.onSuccess {
+                val msg = "✅ '${entry.title}' সফলভাবে সেভ ও ক্লাউডে সিঙ্ক হয়েছে!"
+                _firestoreSyncStatus.value = msg
+                onResult?.invoke(true, msg)
+            }.onFailure {
+                val msg = if (!isSignedIn) {
+                    "✅ লোকাল ডাটাবেজে সেভ হয়েছে! AI এখন থেকেই এই ডাটা ব্যবহার করবে।"
+                } else {
+                    "✅ লোকালে সেভ হয়েছে (ক্লাউড সিঙ্ক অপেক্ষমান)"
+                }
+                onResult?.invoke(true, msg)
+            }
+        }
+    }
+
+    fun toggleSelfTrainEntryActive(id: Long, isActive: Boolean) {
+        viewModelScope.launch {
+            repository.setSelfTrainEntryActive(id, isActive)
+        }
+    }
+
+    fun deleteSelfTrainEntry(id: Long) {
+        viewModelScope.launch {
+            repository.deleteSelfTrainEntry(id)
+        }
+    }
+
     private val _isChatLoading = MutableStateFlow(false)
     val isChatLoading: StateFlow<Boolean> = _isChatLoading.asStateFlow()
 
@@ -805,6 +889,7 @@ class AdvisorViewModel(application: Application) : AndroidViewModel(application)
                     attachedMimeType = media?.mimeType,
                     attachedFileName = media?.fileName,
                     attachedIsVideo = media?.isVideo ?: false,
+                    isSelfTrainEnabled = _isSelfTrainEnabled.value,
                     onSessionReady = { activeId ->
                         if (_currentSessionId.value == null) {
                             _currentSessionId.value = activeId
